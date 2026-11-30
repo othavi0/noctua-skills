@@ -7,7 +7,14 @@ HERE=$(cd "$(dirname "$0")/.." && pwd)
 DU="$HERE/scripts/dev-up.sh"
 T=$(mktemp -d); T=$(cd "$T" && pwd -P)
 export DEV_UP_CACHE="$T/cache" CLAUDE_CODE_SESSION_ID=session-a
-P=$((39000 + RANDOM % 20000)); P2=$((P + 1)); P3=$((P + 2))
+# Ports below the kernel's ephemeral range (32768 up), so an outbound socket never takes one mid-run.
+busy() { ss -ltnH "sport = :$1" 2>/dev/null | grep -q .; }
+while :; do
+  P=$((20000 + RANDOM % 12000)); taken=0
+  for i in 0 1 2 3 4 5 6 7; do busy $((P + i)) && taken=1; done
+  [ "$taken" = 0 ] && break
+done
+P2=$((P + 1)); P3=$((P + 2))
 fails=0
 check() { if [[ "$2" == $3 ]]; then echo "ok   $1"; else echo "FAIL $1: got '$2', want '$3'"; fails=$((fails + 1)); fi; }
 serve() { timeout 10 "$DU" serve "$@"; }
@@ -221,7 +228,7 @@ check "preflight takes --dir" "$(printf '%s\n' "$out" | sed -n 3p)" "preflight |
 export DEV_UP_CACHE="$T/cache2" CLAUDE_CODE_SESSION_ID=session-a; cd "$T/app"
 "$DU" state $P3 init >/dev/null
 check "port names the port this checkout used last" "$("$DU" port)" "PORT $P3"
-check "port has none for another checkout" "$(cd "$T" && "$DU" port; echo "exit=$?")" "NO_PORT*exit=1"
+check "port has none for another checkout" "$(mkdir -p "$T/fresh" && cd "$T/fresh" && "$DU" port; echo "exit=$?")" "NO_PORT*exit=1"
 check "profile has none at first and names the file" "$("$DU" profile; echo "exit=$?")" "NO_PROFILE file=$DEV_UP_CACHE/profiles/*.md*exit=1"
 echo "app_dir: ." >"$("$DU" profile | sed 's/^NO_PROFILE file=//')"
 check "profile prints the file once written" "$("$DU" profile | tr '\n' ' ')" "PROFILE file=*.md app_dir: . "
@@ -230,6 +237,7 @@ out=$("$DU" gc)
 check "gc removes a port that is down and old" "$out" "*REMOVED port=1*"
 check "gc keeps a recent port" "$(ls "$DEV_UP_CACHE/2.log" "$DEV_UP_CACHE/1.log" 2>/dev/null | wc -l)" "1"
 check "gc keeps the profile and the ports file" "$("$DU" profile | head -1) $("$DU" port)" "PROFILE * PORT $P3"
+check "port START names the first free port for a new checkout" "$(mkdir -p "$T/fresh" && cd "$T/fresh" && "$DU" port $P3; echo "exit=$?")" "NO_PORT next=$P3*exit=1"
 "$DU" state $P3 rm
 check "help prints the whole header" "$("$DU" help | tail -1)" "# Exit codes: *"
 check "an unknown command lists every command" "$("$DU" bogus | grep -c 'unwatched')" "1"

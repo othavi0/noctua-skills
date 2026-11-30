@@ -28,8 +28,11 @@
 #   stop PORT [--force]   stop the unit serve started (systemd sends SIGKILL after 10 s), or an
 #                         orphan listener: STOPPED | STILL_BOUND. --force: any listener
 #   state PORT init | show | get KEY | set KEY=VALUE... | pause | resume | exclude 'TEXT' | rm
-#   port                  the port this checkout used last, which state init records: PORT n |
-#                         NO_PORT (exit 1). Each worktree keeps its own port, and so its own login
+#   port [START]          the port this checkout used last, which state init records: PORT n.
+#                         With none: NO_PORT next=N (exit 1), the first port nothing listens on,
+#                         counting up from START, else from the profile's "port:" line; plain
+#                         NO_PORT when neither names one. Each worktree keeps its own port, and
+#                         so its own login
 #   profile               what a run needs to know about this repo, written once and shared by
 #                         every worktree and clone: PROFILE file=F and the file | NO_PROFILE file=F
 #                         (exit 1). The agent writes F itself. It holds no password
@@ -458,8 +461,12 @@ port_record() {
 
 cmd_port() {
   local port; port=$(awk -F'\t' -v d="$(toplevel "$PWD")" '$2 == d { p = $1 } END { print p }' "$CACHE/ports" 2>/dev/null)
-  [ -n "$port" ] || { say "NO_PORT"; return 1; }
-  say "PORT $port"
+  [ -n "$port" ] && { say "PORT $port"; return 0; }
+  port="${1:-$(sed -n 's/^port:[[:space:]]*//p' "$(profile_file)" 2>/dev/null | head -1)}"
+  case "$port" in ''|*[!0-9]*) say "NO_PORT"; return 1 ;; esac
+  local tries=0
+  while bound "$port" && [ "$tries" -lt 100 ]; do port=$((port + 1)); tries=$((tries + 1)); done
+  say "NO_PORT next=$port"; return 1
 }
 
 cmd_gc() {
@@ -733,7 +740,7 @@ case "$cmd" in
   watch) cmd_watch "$1" ;;
   stop) cmd_stop "$1" "${2:-}" ;;
   state) cmd_state "$@" ;;
-  port) cmd_port ;;
+  port) cmd_port "${1:-}" ;;
   profile) cmd_profile ;;
   gc) cmd_gc ;;
   unwatched) cmd_unwatched ;;

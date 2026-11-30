@@ -5,6 +5,18 @@ Sem versionamento por tag ainda, este arquivo acompanha o `main`.
 
 ## [Unreleased]
 
+- `browse-up`: correções do run de um agente novo numa worktree, com outra
+  sessão servindo o checkout principal ao mesmo tempo. `mine=worktree` não manda
+  mais perguntar entre reusar e reiniciar, que eram duas formas de mexer no
+  servidor da outra sessão: o agente serve na próxima porta livre. `dev-up.sh
+  port` passa a dizer essa porta (`NO_PORT next=N`), contando a partir da porta
+  do perfil. A regra de medir layout ganha o script pronto, com o formato de
+  `browse.emulate` e o reset do viewport, que o agente errou três vezes. O smoke
+  devolve o caminho do arquivo do login e o login confere o usuário na mesma
+  chamada. As suítes do script escolhem portas abaixo da faixa efêmera do
+  kernel. Um segundo agente novo rodou a versão corrigida: 13 chamadas do
+  `SKILL.md` ao usuário logado, sem erro de ferramenta.
+
 - `browse-up`: menos retrabalho entre runs. Um perfil por repo
   (`dev-up.sh profile`) guarda a pasta do app, o comando de dev, o endpoint de
   login e a fonte dos usuários de teste; o agente escreve o arquivo no fim do

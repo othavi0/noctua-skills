@@ -15,6 +15,7 @@ allowed-tools:
   - Bash(bash ${CLAUDE_SKILL_DIR}/scripts/dev-up.sh logs *)
   - Bash(bash ${CLAUDE_SKILL_DIR}/scripts/dev-up.sh watch *)
   - Bash(bash ${CLAUDE_SKILL_DIR}/scripts/dev-up.sh state *)
+  - Bash(bash ${CLAUDE_SKILL_DIR}/scripts/dev-up.sh port *)
   - Bash(bash ${CLAUDE_SKILL_DIR}/scripts/dev-up.sh port)
   - Bash(bash ${CLAUDE_SKILL_DIR}/scripts/dev-up.sh profile)
 hooks:
@@ -37,8 +38,7 @@ One dev server on one **port**, and one **tab** on that port. The port is the ke
 `PORT` below is the literal port number. A command such as `owner PORT` is the Bash call
 `bash ${CLAUDE_SKILL_DIR}/scripts/dev-up.sh owner 3000`. Type that whole path on every call, from
 the checkout this session works in. A path held in a variable or inside `eval` misses
-`allowed-tools`, and a worktree session refuses it. Each command prints its verdict on the first
-line.
+`allowed-tools`, and a worktree session refuses it.
 
 Two things outlive the run, so the next one starts from them:
 
@@ -53,10 +53,14 @@ Run `port` and `profile`.
 
 - An argument names the port → use it.
 - `PORT n` → use `n` and say so in one line.
-- `NO_PORT` → start from the profile's `port`, else the port in the manifest's `dev` script. Step 1
-  walks up from there to a `FREE` one. Ask only when neither source names a port.
+- `NO_PORT next=n` → use `n`: the first port nothing listens on, counting up from the profile's
+  `port`. The profile's `port` is where a new checkout starts counting, so it stays as it is
+  when this checkout lands on another one.
+- `NO_PORT` alone → `port <the port in the manifest's dev script>`. Ask only when the script
+  names none.
 - `PROFILE file=F` → the lines below it replace steps 2.1 and 2.3 and the discovery in
-  [`references/login.md`](references/login.md). Replace `PORT` in them with the port.
+  [`references/login.md`](references/login.md). Replace `PORT` in them with the port. Its `dev`
+  line already carries the prefix that a `warn pinned port` asks for.
 - `NO_PROFILE file=F` → discover as the steps say, then write `F` in step 4.
 
 ## Back in the middle of a run
@@ -73,8 +77,9 @@ take a screenshot.
 - `FREE` → `state PORT init`, then step 2.
 - `mine=yes state=mine` → this session already set it up. Go to "Back in the middle of a run".
 - `mine=yes`, any other state → this checkout already serves it. `state PORT init`, skip step 2.
-- `mine=worktree` → another worktree serves different code. Ask the user: reuse it, or Restart
-  from this checkout.
+- `mine=worktree` → another checkout of this repo serves it, often for another session. Leave it
+  alone, whatever `state=` says: `port PORT` names the next free port. Serve there and say so in
+  one line. Take the port over with Restart only when the user asks for this checkout on it.
 - `mine=orphan` → the server's directory was deleted. `stop PORT`, tell the user the pid and cwd
   it prints, then `state PORT init` and step 2.
 - `mine=no` or `mine=?` → a foreign process. Leave it alone. Run `owner` on the next port up until
@@ -138,8 +143,11 @@ No `mcp__browse__*` tool comes back → [`references/troubleshooting.md`](refere
    await page.reload();
    const errors = (await pageConsole.read({ errorsOnly: true })).entries.map((e) => e.text);
    await pageConsole.stop();
-   return { url: page.url(), title: await page.title(), errors };
+   const secretPath = files.path("browse-up-PORT.secret");
+   return { url: page.url(), title: await page.title(), errors, secretPath };
    ```
+
+   `secretPath` is the file the login uses. It is a path and holds nothing yet.
 
 3. The `url` ended on a login route (`/login`, `/auth`, `/sign-in`, `/entrar`, `/acesso`) →
    [`references/login.md`](references/login.md). Log in before you report anything about the page.
@@ -197,9 +205,29 @@ got wrong:
   page.
 - Click through `ref("e12")` from `snapshot()`, or `page.getByRole`. `snapshot()` stops at 80
   items: pass `{ find: "text" }` or `{ within: "selector" }` for the rest.
-- Check a layout by measuring it. In one `execute`, set the viewport with `browse.emulate`, take
-  `page.screenshot({ fullPage: true })`, and compare element boxes with `page.evaluate`. One
-  viewport screenshot has passed a broken layout before.
+- Check a layout by measuring it, in one `execute`:
+
+  ```js
+  await browse.emulate({ viewport: { width: 390, height: 844 } });
+  await page.goto("http://PORT.localhost:PORT/<route>", { timeout: 60000 });
+  const overflow = await page.evaluate(() => {
+    const w = document.documentElement.clientWidth;
+    const out = (r) => r.right > w + 1 || r.left < -1;
+    return [...document.querySelectorAll("body *")]
+      .filter((e) => out(e.getBoundingClientRect()))
+      .slice(0, 10)
+      .map((e) => e.tagName + "." + e.className);
+  });
+  const shot = await page.screenshot({ fullPage: true });
+  await browse.emulate({ viewport: "reset" });
+  await page.reload();
+  return { overflow, shot };
+  ```
+
+  The reset takes effect on the reload. A full-page capture draws `position: fixed` bars in the
+  middle of the image and leaves content that fades in on scroll faint: judge the layout by the
+  measurement. A child of a container that scrolls sideways on purpose is not overflow. One viewport screenshot has passed a
+  broken layout before.
 - The hook and the watcher see the server log only. Client errors stay in the browser: run the
   smoke script again when a screen looks broken or an action fails.
 - The first visit to a route compiles it. Give that `page.goto` a `timeout` of 60000.
