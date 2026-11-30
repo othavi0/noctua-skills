@@ -68,7 +68,7 @@ Chrome. The biggest complaint in those sessions was login: the old skill told me
 to type the test password, and I asked the agent to do it eight times. Now the
 password goes from the project's seed to the page through a file the agent never
 reads into the conversation, and a real account or a 2FA prompt goes back to me
-with `handoff`. The skill and its references take 430 lines, against 412 in
+with `handoff`. The skill and its references take 464 lines, against 412 in
 `dev-up`, with the rules for driving the tab moved into `SKILL.md`. Needs the Browse extension
 and its MCP server (`browse install -a claude`).
 

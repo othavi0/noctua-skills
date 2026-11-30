@@ -8,7 +8,14 @@ HERE=$(cd "$(dirname "$0")/.." && pwd)
 DU="$HERE/scripts/dev-up.sh"
 T=$(mktemp -d); T=$(cd "$T" && pwd -P)
 export DEV_UP_CACHE="$T/cache" CLAUDE_CODE_SESSION_ID=session-a
-P=$((39000 + RANDOM % 20000)); P2=$((P + 1)); P3=$((P + 2)); P4=$((P + 3)); P5=$((P + 4))
+# Ports below the kernel's ephemeral range (32768 up), so an outbound socket never takes one mid-run.
+busy() { ss -ltnH "sport = :$1" 2>/dev/null | grep -q .; }
+while :; do
+  P=$((20000 + RANDOM % 12000)); taken=0
+  for i in 0 1 2 3 4 5 6 7; do busy $((P + i)) && taken=1; done
+  [ "$taken" = 0 ] && break
+done
+P2=$((P + 1)); P3=$((P + 2)); P4=$((P + 3)); P5=$((P + 4))
 fails=0
 check() { if [[ "$2" == $3 ]]; then echo "ok   $1"; else echo "FAIL $1: got '$2', want '$3'"; fails=$((fails + 1)); fi; }
 serve() { timeout 10 "$DU" serve "$@"; }

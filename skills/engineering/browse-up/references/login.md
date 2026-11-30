@@ -3,7 +3,8 @@
 Read this from [`SKILL.md`](../SKILL.md) step 3.3, or whenever `page.url()` lands on a login route.
 
 The profile's `login`, `session` and `users` lines, when `profile` printed them, name the endpoint,
-the session check and the password source. Use them as written and skip the discovery below.
+the session check and the password source. Follow the steps below with those values in place of
+the search for an endpoint and a password source.
 
 Pick the branch by whose credentials they are.
 
@@ -13,7 +14,8 @@ Use this branch for a seeded or fixture user on `PORT.localhost`, when the user 
 or the repo documents a test login. The password goes from its source to the page through a file,
 so it never appears in a tool call or its result.
 
-1. Get the file path. `execute` on `tab: "dev-PORT"`:
+1. Get the file path: the `secretPath` the smoke script returned. Without one, `execute` on
+   `tab: "dev-PORT"`:
 
    ```js
    return files.path("browse-up-PORT.secret");
@@ -44,7 +46,11 @@ so it never appears in a tool call or its result.
      return r.status;
    }, secret);
    await page.goto("http://PORT.localhost:PORT");
-   return { status, url: page.url(), title: await page.title() };
+   const user = await page.evaluate(async () => {
+     const r = await fetch("/api/auth/get-session", { credentials: "include" });
+     return (await r.json())?.user?.username ?? null;
+   });
+   return { status, user, url: page.url(), title: await page.title() };
    ```
 
    The script empties the file before it sends. Return the status and the URL, and nothing read
@@ -64,8 +70,8 @@ so it never appears in a tool call or its result.
    popup covers the page → the browser asks whether to save the password, and it blocks Browse
    until that popup closes. The login itself may have worked: `logs PORT` shows the sign-in
    status. Ask the user to dismiss the popup, then read `page.url()`. Do not submit again.
-4. Confirm who is logged in. Read the user name from the page or from the app's session endpoint
-   (Better Auth: `/api/auth/get-session`) and report it. A run once reported a login as `admin`
+4. Confirm who is logged in and report it: the `user` the script returned from the app's session
+   endpoint, or the user name the page shows when the app has no such endpoint. A run once reported a login as `admin`
    while the page showed `dev`.
 
 Log in as the user the request names. With none named, use the repo's documented default.
