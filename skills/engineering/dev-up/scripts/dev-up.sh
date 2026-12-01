@@ -36,6 +36,9 @@
 #   profile               what a run needs to know about this repo, written once and shared by
 #                         every worktree and clone: PROFILE file=F and the file | NO_PROFILE file=F
 #                         (exit 1). The agent writes F itself. It holds no password
+#   group                 the tab group label of this checkout: GROUP label=L. L is the repo name
+#                         (the origin URL's last part, else the main checkout's folder), plus
+#                         " · WORKTREE" in a linked worktree, so each checkout gets its own group
 #   gc                    delete the files of ports that are down and untouched for 7 days
 #                         (DEV_UP_GC_DAYS): REMOVED port=N lines, then GC removed=N kept=N days=N
 #   unwatched             for the UserPromptSubmit hook: this session's dead servers, and the errors
@@ -672,6 +675,15 @@ cmd_profile() {
   [ -s "$pf" ] || { say "NO_PROFILE file=$pf"; return 1; }
   say "PROFILE file=$pf"; cat "$pf"
 }
+cmd_group() {
+  local top gd cd repo
+  top=$(toplevel "$PWD"); gd=$(git -C "$top" rev-parse --path-format=absolute --git-dir 2>/dev/null)
+  cd=$(common_dir "$top")
+  if git -C "$top" config --get remote.origin.url >/dev/null 2>&1; then repo=$(repo_key); repo=${repo##*/}
+  elif [ -n "$cd" ]; then repo=$(basename "$(dirname "$cd")")
+  else repo=$(basename "$top"); fi
+  if [ -n "$gd" ] && [ "$gd" != "$cd" ]; then say "GROUP label=$repo · $(basename "$top")"; else say "GROUP label=$repo"; fi
+}
 cmd_recipe() {
   local op="${1:-show}" rf; rf=$(recipe_file)
   case "$op" in
@@ -721,7 +733,7 @@ if [ "$cmd" != unwatched ] && [ "$cmd" != _run ] && [ "$cmd" != _exited ] && [ -
 fi
 if [ "$SKILL" != dev-up-agent-browser ]; then
   case "$cmd" in
-    owner|preflight|serve|wait|logs|watch|stop|state|port|profile|gc|unwatched|_run|_exited|-h|--help|help|'') ;;
+    owner|preflight|serve|wait|logs|watch|stop|state|port|profile|group|gc|unwatched|_run|_exited|-h|--help|help|'') ;;
     *) say "dev-up: unknown command '$cmd'"; usage; exit 2 ;;
   esac
 fi
@@ -742,6 +754,7 @@ case "$cmd" in
   state) cmd_state "$@" ;;
   port) cmd_port "${1:-}" ;;
   profile) cmd_profile ;;
+  group) cmd_group ;;
   gc) cmd_gc ;;
   unwatched) cmd_unwatched ;;
   ab) cmd_ab "$@" ;;

@@ -5,6 +5,18 @@ Sem versionamento por tag ainda, este arquivo acompanha o `main`.
 
 ## [Unreleased]
 
+- `browse-up`: um grupo de abas por checkout. Nenhuma das 6 sessões que usaram
+  a skill passava `group`, e a extensão em `grouping: shared` juntava as abas de
+  crm-next, site e corridas num grupo só. `dev-up.sh group` dá o rótulo (o nome
+  do repo, mais ` · WORKTREE` num worktree), e toda aba da skill, de subagente ou
+  de protótipo o leva. O desligamento fecha por grupo. O troubleshooting ganha o
+  que os agentes contornaram sozinhos: a barra de depuração do navegador solta as
+  abas de agente de todos os projetos no mesmo segundo (6 abas perdidas), `file:`
+  bloqueado, popup de extensão sobre a página, `handoff` travando a aba e a unit
+  em `oom-kill` que o `serve` recusa. Dois agentes novos subiram crm-next e
+  corridas ao mesmo tempo com o texto novo: 11 e 9 chamadas até a tela logada,
+  sem erro, e o Brave mostrou um grupo por projeto.
+
 - `browse-up`: correções do run de um agente novo numa worktree, com outra
   sessão servindo o checkout principal ao mesmo tempo. `mine=worktree` não manda
   mais perguntar entre reusar e reiniciar, que eram duas formas de mexer no

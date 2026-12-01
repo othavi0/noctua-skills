@@ -27,8 +27,9 @@ fails.
   directory on any port. Reuse that instance, or stop it after the user confirms.
 - The port comes back after a stop: a supervisor respawns it, such as a `turbo dev` or `bun dev`
   in a terminal. Tell the user and leave it.
-- `serve` fails with `Unit dev-up-PORT.service was already loaded`: the old unit is still
-  stopping, which takes up to 10 s. Run `stop PORT`, then `serve` again.
+- `serve` fails with `Unit dev-up-PORT.service was already loaded`, or with `unit dev-up-PORT is
+  already running; stop PORT first` after an `oom-kill`: the old unit is still stopping or
+  restarting. Run `stop PORT`, then `serve` again.
 
 ## The app runs but behaves wrong
 
@@ -70,8 +71,25 @@ the login route, means the server is fine.
     user to restart the session.
 - A call says that no browser is connected → call `status`, pass its `nextStep` to the user, and
   wait. Do not retry in a loop.
-- No tab has the id `dev-PORT` → the user took the tab back with the Browse toolbar button, or
-  closed it. Open it again with [`SKILL.md`](../SKILL.md) step 3.1.
+- No tab has the id `dev-PORT` → the user took the tab back with the Browse toolbar button, closed
+  it, or dismissed the browser's debugging bar. The bar releases every agent tab of every project
+  in the same second (the relay logs `reason=released-by-user`). Open it again with
+  [`SKILL.md`](../SKILL.md) steps 3.1 to 3.3, login included.
+- `tabs` `close` fails with `Tab N is gone (the user dismissed the browser's debugging bar)` → the
+  tab is already closed. Go on.
+- Every project's tabs sit in one browser group named `Agents` → the extension groups tabs with
+  `grouping: shared`, which ignores labels. Ask the user before you change it, then
+  `browse settings --json '{"set":{"grouping":"session"}}'` in Bash and say what changed. Tabs
+  open at the change keep their group: close and reopen `dev-PORT`.
+- `page has no tab yet: call await page.goto(url) first` → the `execute` went without `tab`. Pass
+  `tab: "dev-PORT"`.
+- `browse blocked Page.navigate to a file: URL` → serve the folder over HTTP on a free port:
+  `serve PORT2 --dir <folder> -- 'python3 -m http.server PORT2'`, open it as `dev-PORT2` in the
+  group, and `stop PORT2` when done.
+- `Another extension's popup (a password manager, maybe) is covering the page` → a browser popup
+  holds the tab, and calls on it fail until it goes. Log in by `fetch`, as
+  [`login.md`](login.md) says, which raises no save-password popup. For any other popup, call
+  `handoff("close the popup over the page")` once. Do not retry the tab in a loop.
 - `net::ERR_CONNECTION_REFUSED` on `page.goto` → the server is down. `owner PORT` and
   `logs PORT`.
 - A call fails with a dialog's message → an `alert`, `confirm` or `prompt` is open and the page

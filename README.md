@@ -61,7 +61,7 @@ keeps the visible window from ever pulling you to its workspace.
 session to see where the runs lost time. The server and the port-as-key stay.
 The watcher is opt-in: the prompt hook already prints new log errors. A profile
 per repo keeps the app directory, the dev command and the login endpoint, and
-each worktree keeps its port, so a second run skips the discovery. The tab is now `dev-PORT`, an id the agent picks, so nothing
+each worktree keeps its port, so a second run skips the discovery. Each checkout gets its own tab group in the browser, named after the repo and the worktree, so the tabs of two projects never share one. The tab is now `dev-PORT`, an id the agent picks, so nothing
 tracks a tab id, selects a browser or patches the tab title. A browser call
 through Browse measured about 70 ms here, against about 850 ms through Claude in
 Chrome. The biggest complaint in those sessions was login: the old skill told me
