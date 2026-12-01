@@ -232,6 +232,11 @@ check "port has none for another checkout" "$(mkdir -p "$T/fresh" && cd "$T/fres
 check "profile has none at first and names the file" "$("$DU" profile; echo "exit=$?")" "NO_PROFILE file=$DEV_UP_CACHE/profiles/*.md*exit=1"
 echo "app_dir: ." >"$("$DU" profile | sed 's/^NO_PROFILE file=//')"
 check "profile prints the file once written" "$("$DU" profile | tr '\n' ' ')" "PROFILE file=*.md app_dir: . "
+check "group names the repo in its main checkout" "$("$DU" group)" "GROUP label=app"
+git worktree add -q "$T/wt-b" 2>/dev/null
+check "group adds the worktree's folder in a linked worktree" "$(cd "$T/wt-b" && "$DU" group)" "GROUP label=app · wt-b"
+git worktree remove --force "$T/wt-b"
+check "group takes the repo name from the origin URL" "$(git remote add origin git@github.com:acme/loja.git && "$DU" group; git remote remove origin)" "GROUP label=loja"
 echo old >"$DEV_UP_CACHE/1.log"; touch -d '9 days ago' "$DEV_UP_CACHE/1.log"; echo new >"$DEV_UP_CACHE/2.log"
 out=$("$DU" gc)
 check "gc removes a port that is down and old" "$out" "*REMOVED port=1*"

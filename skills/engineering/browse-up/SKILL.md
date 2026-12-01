@@ -18,6 +18,7 @@ allowed-tools:
   - Bash(bash ${CLAUDE_SKILL_DIR}/scripts/dev-up.sh port *)
   - Bash(bash ${CLAUDE_SKILL_DIR}/scripts/dev-up.sh port)
   - Bash(bash ${CLAUDE_SKILL_DIR}/scripts/dev-up.sh profile)
+  - Bash(bash ${CLAUDE_SKILL_DIR}/scripts/dev-up.sh group)
 hooks:
   UserPromptSubmit:
     - hooks:
@@ -31,6 +32,9 @@ One dev server on one **port**, and one **tab** on that port. The port is the ke
 
 - The server is the systemd user unit `dev-up-PORT`.
 - The tab has the Browse id `dev-PORT`. Pass that id as `tab` to every `browse` call.
+- The tab sits in this checkout's tab group, `LABEL`: the repo name, plus ` · WORKTREE` in a
+  linked worktree. `group` prints it. Every tab this run opens passes it as `group`, so each
+  project gets its own group in the browser, and `list` and `close` by group touch only its tabs.
 - The app URL is `http://PORT.localhost:PORT`. Use that URL in the tab and in every origin variable.
   Cookies ignore the port, so two apps on plain `localhost` overwrite each other's login. Each
   `PORT.localhost` host keeps its own cookies. `127.0.0.1` blocks Next's hot reload.
@@ -49,7 +53,9 @@ Two things outlive the run, so the next one starts from them:
 
 ## 0. Port and profile
 
-Run `port` and `profile`.
+Run `port`, `profile` and `group`. `NO_PORT` and `NO_PROFILE` exit 1 on a repo the skill has not
+seen yet: that is the normal first run, not a failure. `group` prints `GROUP label=LABEL`; keep
+`LABEL` for every `tabs` call.
 
 - An argument names the port → use it.
 - `PORT n` → use `n` and say so in one line.
@@ -66,9 +72,9 @@ Run `port` and `profile`.
 ## Back in the middle of a run
 
 After a compaction, a restart or long subagent work, check before you touch the tab:
-`owner PORT`, `state PORT show`, and `tabs` with `action: "list"`. Re-run only the step of each
-dead piece. An app session can expire while the run sits idle, so read `page.url()` before you
-take a screenshot.
+`owner PORT`, `state PORT show`, and `tabs` with `action: "list"`, `group: "LABEL"`. Re-run only the
+step of each dead piece. An app session can expire while the run sits idle, so read `page.url()`
+before you take a screenshot.
 
 ## 1. Who holds the port
 
@@ -133,9 +139,13 @@ ToolSearch "select:mcp__browse__execute,mcp__browse__tabs,mcp__browse__status"
 No `mcp__browse__*` tool comes back → [`references/troubleshooting.md`](references/troubleshooting.md).
 
 1. `tabs` with `action: "new"`, `id: "dev-PORT"`, `url: "http://PORT.localhost:PORT"`,
-   `keepOpen: true`. The call is safe to repeat: an existing `dev-PORT` comes back as it is, with
-   `existed: true` and no navigation.
-   The call says that no browser is connected → `status`, pass its `nextStep` to the user, wait.
+   `group: "LABEL"`, `keepOpen: true`. The call is safe to repeat: an existing `dev-PORT` comes
+   back as it is, with `existed: true` and no navigation.
+   - `existed: true` with no `group` or another one → the tab predates this label, and a tab keeps
+     its first group. `tabs` `action: "close"`, `tab: "dev-PORT"`, then this step again.
+   - `existed: true` on a URL outside `http://PORT.localhost:PORT` → start the smoke below with
+     `await page.goto("http://PORT.localhost:PORT", { timeout: 60000 })`.
+   - The call says that no browser is connected → `status`, pass its `nextStep` to the user, wait.
 2. Smoke, one `execute` on `tab: "dev-PORT"`:
 
    ```js
@@ -151,6 +161,8 @@ No `mcp__browse__*` tool comes back → [`references/troubleshooting.md`](refere
 
 3. The `url` ended on a login route (`/login`, `/auth`, `/sign-in`, `/entrar`, `/acesso`) →
    [`references/login.md`](references/login.md). Log in before you report anything about the page.
+   Any other `url` → a session from an earlier run is still valid. Read the user from the
+   profile's `session` line in the tab, and report that user.
 
 ## 4. Hand back
 
@@ -200,6 +212,10 @@ Monitor's return>`.
 The `browse` server's own instructions cover inspect, act, verify. These rules are what past runs
 got wrong:
 
+- Pass `tab` to every `execute`. Without it, `page.goto` opens a nameless tab outside the group,
+  and nothing closes it. Any other page this run needs, a prototype on another port included,
+  gets its own `tabs` `new` with an id (`dev-3013`) and `group: "LABEL"`, and `serve` for its
+  server: Browse refuses `file:` URLs.
 - Put dependent steps in one `execute`, and wait on a condition between them: `page.waitForURL`,
   `page.waitForSelector`, `page.waitForLoadState`. A fixed sleep after a submit acts on the old
   page.
@@ -231,10 +247,13 @@ got wrong:
 - The hook and the watcher see the server log only. Client errors stay in the browser: run the
   smoke script again when a screen looks broken or an action fails.
 - The first visit to a route compiles it. Give that `page.goto` a `timeout` of 60000.
-- A subagent that drives the app opens its own tab, `dev-PORT-<name>`, and closes it. It never
-  stops or restarts the server.
-- `tabs` or `execute` says that no tab has the id `dev-PORT` → the user took the tab back or
-  closed it. Run step 3.1 again.
+- A subagent that drives the app opens its own tab, `dev-PORT-<name>`, with `group: "LABEL"`,
+  and closes it. It never stops or restarts the server. Give it `LABEL` and the port in its brief.
+- A `handoff` holds its tab until the user finishes. Another `execute` on that tab waits up to 90
+  s and fails: wait for the handoff, or work in another tab.
+- `tabs` or `execute` says that no tab has the id `dev-PORT` → the user closed it, or dismissed
+  the browser's debugging bar, which releases every agent tab of every project at once. Run steps
+  3.1 to 3.3 again: the app's session may have expired while the tab was gone.
 
 ## Restart
 
@@ -245,7 +264,8 @@ belongs to `PORT.localhost`.
    serve on the next `FREE` port and tell the user the real port.
 2. `state PORT init` from the directory you will serve. For another worktree, `preflight` there.
 3. Launch and wait as in steps 2.4 and 2.5.
-4. Reload the tab: `await page.goto("http://PORT.localhost:PORT")` on `tab: "dev-PORT"`.
+4. Reload the tab: `await page.goto("http://PORT.localhost:PORT")` on `tab: "dev-PORT"`, then
+   step 3.3 when the URL ends on a login route.
 
 ## Shutting down
 

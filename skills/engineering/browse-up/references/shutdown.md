@@ -11,8 +11,10 @@ as [`SKILL.md`](../SKILL.md) spells it, with the skill's base directory filled i
      it. Then `S stop PORT --force`. `STILL_BOUND` after `--force` means a supervisor respawns it
      (a `turbo dev` in a terminal, a process manager): tell the user and leave it.
 3. `TaskStop` the `watcher_task` when `watcher_alive=yes`. A run with no watcher skips this.
-4. Close the tab: `tabs` with `action: "close"`, `tab: "dev-PORT"`. Close any `dev-PORT-<name>`
-   tab a subagent left in the `tabs` list too. Leave every other tab alone.
+4. Close the tabs: `tabs` with `action: "close"`, `group: "LABEL"`, the label `group` prints. It
+   closes `dev-PORT`, the tabs subagents and prototypes left in the group, and their popups. A
+   `dev-PORT` from before the skill grouped tabs has no group: close it with `tab: "dev-PORT"`.
+   Leave every other tab alone.
 5. `S state PORT rm`. The log stays for later reading. The next `serve` rotates it.
 6. `S gc`. It deletes the files of ports that are down and untouched for 7 days, and prints each
    one. The profile and each checkout's port stay.
@@ -20,4 +22,5 @@ as [`SKILL.md`](../SKILL.md) spells it, with the skill's base directory filled i
 ## A state file from another session
 
 `owner` says `state=other`. That session's watcher ended with it, so skip step 3. The tab id
-`dev-PORT` is the same for every session on this machine, so steps 2, 4 and 5 work as written.
+`dev-PORT` and the label are the same for every session in this checkout, so steps 2, 4 and 5
+work as written.
