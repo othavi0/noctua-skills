@@ -5,7 +5,7 @@ fails.
 
 ## `wait` verdicts
 
-- `DIED`: the unit `dev-up-PORT` is gone. The log tail says why.
+- `DIED`: the service `dev-up-PORT` is gone. The log tail says why.
 - `HTTP_5XX`: the server runs but its root throws. Fix the error in the log before you open the
   tab.
 - `BUSY_OTHER pid=N`: another process holds the port, so this `serve` could not bind. Run `owner`.
@@ -28,7 +28,7 @@ fails.
 - The port comes back after a stop: a supervisor respawns it, such as a `turbo dev` or `bun dev`
   in a terminal. Tell the user and leave it.
 - `serve` fails with `Unit dev-up-PORT.service was already loaded`, or with `unit dev-up-PORT is
-  already running; stop PORT first` after an `oom-kill`: the old unit is still stopping or
+  already running; stop PORT first` after an `oom-kill`: the old service is still stopping or
   restarting. Run `stop PORT`, then `serve` again.
 
 ## The app runs but behaves wrong
@@ -43,17 +43,17 @@ fails.
 ## The server went down
 
 Each fall logs `dev-up: server exited result=R code=C status=S`. A live watcher reports the line.
-With no watcher, the hook prints it at the next prompt. The unit starts again by itself, up to 5
+With no watcher, the hook prints it at the next prompt. The service starts again by itself, up to 5
 starts in 10 minutes. Past that it stays down and a running `wait` says `DIED`.
-`journalctl --user -u dev-up-PORT` keeps the reasons after the unit is gone. Read them before you
-relaunch:
+On Linux, `journalctl --user -u dev-up-PORT` keeps the reasons after the unit is gone. Read them
+before you relaunch:
 
-- `result=oom-kill`, or `Killed` with nothing in the log: the unit outgrew its memory cap.
+- `result=oom-kill`, or `Killed` with nothing in the log: the unit outgrew its memory cap (Linux only: the Windows supervisor has none).
   Restart with a higher cap, `serve PORT --mem 12G --swap 2G ...`, and tell the user. Use
   `--mem none` only when the user asks.
 - `SIGTERM` while a subagent was working: a delegate killed the server by name. Tell delegates to
   leave the server alone, as [`SKILL.md`](../SKILL.md) says.
-- Relaunch only through `serve`. `nohup`, `setsid` and `disown` put the server outside the unit,
+- Relaunch only through `serve`. `nohup`, `setsid` and `disown` put the server outside the service,
   so `stop`, `wait` and `owner` no longer see it.
 - The hook says the server is down right after a `stop` you ran on purpose: expected. Go on with
   the Restart.
@@ -61,10 +61,10 @@ relaunch:
 ## `browse` calls fail
 
 Find out whether the server or the browser is the problem before you retry:
-`curl -s -o /dev/null -w "status=%{http_code}\n" http://PORT.localhost:PORT`. A 200, or a 307 to
-the login route, means the server is fine.
+`node -e "fetch('http://127.0.0.1:PORT/',{redirect:'manual'}).then(r=>console.log('status='+r.status))"`.
+A 200, or a 307 to the login route, means the server is fine.
 
-- No `mcp__browse__*` tool loads. Run `browse status` in Bash.
+- No `mcp__browse__*` tool loads. Run `browse status` in the shell.
   - `command not found` → Browse is not installed. Ask the user to add the extension from
     https://opencode.ai/product/browse and run `browse install -a claude`.
   - It reports Claude Code under `Agents` → the MCP server loads when Claude Code starts. Ask the
@@ -79,12 +79,12 @@ the login route, means the server is fine.
   tab is already closed. Go on.
 - Every project's tabs sit in one browser group named `Agents` → the extension groups tabs with
   `grouping: shared`, which ignores labels. Ask the user before you change it, then
-  `browse settings --json '{"set":{"grouping":"session"}}'` in Bash and say what changed. Tabs
+  `browse settings --json '{"set":{"grouping":"session"}}'` in the shell and say what changed. Tabs
   open at the change keep their group: close and reopen `dev-PORT`.
 - `page has no tab yet: call await page.goto(url) first` → the `execute` went without `tab`. Pass
   `tab: "dev-PORT"`.
 - `browse blocked Page.navigate to a file: URL` → serve the folder over HTTP on a free port:
-  `serve PORT2 --dir <folder> -- 'python3 -m http.server PORT2'`, open it as `dev-PORT2` in the
+  `serve PORT2 --dir <folder> -- 'npx --yes http-server -p PORT2'`, open it as `dev-PORT2` in the
   group, and `stop PORT2` when done.
 - `Another extension's popup (a password manager, maybe) is covering the page` → a browser popup
   holds the tab, and calls on it fail until it goes. Log in by `fetch`, as
@@ -95,7 +95,7 @@ the login route, means the server is fine.
 - A call fails with a dialog's message → an `alert`, `confirm` or `prompt` is open and the page
   is paused. Answer it: `await browse.dialog({ action: "dismiss" })`, or `"accept"` when the task
   calls for it.
-- After 2 failed calls on the tab, stop and use `curl` and `logs PORT`. One run spent six
+- After 2 failed calls on the tab, stop and use the status check above and `logs PORT`. One run spent six
   screenshots on a dead browser link while the server answered 200.
 
 ## "auto mode cannot determine the safety..." blocks the watcher

@@ -9,8 +9,9 @@ place.
 A skill is a folder with a `SKILL.md`: YAML frontmatter plus instructions. Claude
 Code reads the `description` to decide when to reach for it; the body guides the
 run. Heavier material loads on demand from `references/`, so the trigger stays
-cheap. Fork them. `dev-up` and `browse-up` read their own folder name to pick their
-cache, so keep those two names.
+cheap. Fork them. `dev-up` and `browse-up` no longer share a script: `dev-up` keeps
+its bash `dev-up.sh`, and `browse-up` runs `dev-up.cjs` on Node. Each reads its own
+folder name to pick its cache, so keep those two names.
 
 ## Quickstart
 
@@ -58,7 +59,10 @@ password goes from the project's seed to the page through a file the agent never
 reads into the conversation, and a real account or a 2FA prompt goes back to me
 with `handoff`. The skill and its references take 464 lines, against 412 in
 `dev-up`, with the rules for driving the tab moved into `SKILL.md`. Needs the Browse extension
-and its MCP server (`browse install -a claude`).
+and its MCP server (`browse install -a claude`). Runs on Linux and on Windows 10
+and 11, with Node 20 or later and no other dependency. On Linux the server runs
+as a systemd user unit with a memory cap; on Windows a small supervisor process
+restarts it the same way, without the cap. Git Bash is optional there.
 
 **[agent-desktop-omarchy](./skills/engineering/agent-desktop-omarchy/SKILL.md)** exists
 because a Wayland desktop has one keyboard, and it is yours.
