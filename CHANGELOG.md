@@ -5,6 +5,14 @@ Sem versionamento por tag ainda, este arquivo acompanha o `main`.
 
 ## [Unreleased]
 
+- `dev-up-agent-browser` sai do repo. A `dev-up` e a `browse-up` seguem
+  levando o mesmo `dev-up.sh`, que perde os comandos só dela (`ab`, `show`,
+  `hide`, `login`, `recipe`, `dash` e `browser`), os caminhos `dev-up-ab` de
+  cache, estado e configuração e o ramo dela na detecção da skill: 217 linhas a
+  menos. O teste do script de cada skill agora compara a cópia da `dev-up` com a
+  da `browse-up`, e o README, as descrições e os evals de gatilho deixam de
+  citar a skill removida. Teste headless fica com o `agent-browser` direto.
+
 - `dev-up`: o login de usuário de teste semeado passa a ser do agente, pelo
   clipboard (`wl-copy` ou `pbcopy` e `ctrl+v`), sem a senha virar parâmetro de
   ferramenta. Antes o passo mandava parar e apontava para a

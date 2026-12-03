@@ -6,7 +6,7 @@ description: >-
   screenshots), without touching the user's focus, cursor or keyboard. Use for `/agent-desktop-omarchy`, when asked to test, drive or
   screenshot a desktop app (Qt, GTK, Electron) in the background or for evidence, or when keys
   sent to a window landed in the user's own window. Not for a web page (agent-browser,
-  dev-up-agent-browser) or for changing desktop settings (omarchy).
+  browse-up) or for changing desktop settings (omarchy).
 # argument-hint and allowed-tools are Claude Code fields, not part of the Agent Skills spec.
 argument-hint: "[name] [-- command]"
 allowed-tools:
