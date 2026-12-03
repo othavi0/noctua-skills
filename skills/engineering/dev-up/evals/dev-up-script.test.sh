@@ -50,9 +50,7 @@ check "state show sees the unit" "$("$DU" state $P show | grep -o 'server_alive=
 "$DU" state $P set watcher_task=b123 tab_id=77
 check "init keeps this session's state" "$("$DU" state $P init | head -1)" "kept:*"
 check "init kept the fields" "$("$DU" state $P get watcher_task),$("$DU" state $P get tab_id)" "b123,77"
-check "state refuses the agent-browser key" "$("$DU" state $P set ab_mode=headed 2>&1; echo "exit=$?")" "*unknown key 'ab_mode'*exit=2"
-check "state show has no browser line" "$("$DU" state $P show | grep -c browser_alive)" "0"
-check "the agent-browser commands are unknown here" "$("$DU" ab $P get title 2>&1; echo "exit=$?")" "dev-up: unknown command 'ab'*exit=2"
+check "state refuses an unknown key" "$("$DU" state $P set mode=headed 2>&1; echo "exit=$?")" "*unknown key 'mode'*exit=2"
 check "owner from another session says state=other" "$(CLAUDE_CODE_SESSION_ID=session-b "$DU" owner $P)" "*state=other"
 check "serve refuses a bound port" "$("$DU" serve $P -- true 2>&1; echo "exit=$?")" "*exit=3"
 check "state refuses a placeholder task id" "$("$DU" state $P set watcher_task=PENDING 2>&1; echo "exit=$?")" "*exit=3"
@@ -240,9 +238,9 @@ check "port START names the first free port for a new checkout" "$(mkdir -p "$T/
 "$DU" state $P3 rm
 check "help prints the whole header" "$("$DU" help | tail -1)" "# Exit codes: *"
 check "an unknown command lists every command" "$("$DU" bogus | grep -c 'unwatched')" "1"
-TWIN="$HERE/../dev-up-agent-browser/scripts/dev-up.sh"
+TWIN="$HERE/../browse-up/scripts/dev-up.sh"
 if [ -f "$TWIN" ]; then
-  check "the script is byte for byte the one dev-up-agent-browser ships" "$(cmp "$DU" "$TWIN" 2>&1 && echo same)" "same"
+  check "the script is byte for byte the one browse-up ships" "$(cmp "$DU" "$TWIN" 2>&1 && echo same)" "same"
 else
   echo "skip twin script (no $TWIN)"
 fi

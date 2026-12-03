@@ -6,7 +6,6 @@
   {"query": "usa o browse do opencode pra abrir o app dessa worktree na 3004 e fica de olho no log", "should_trigger": true},
   {"query": "serve this project on port 8000 with the browse MCP and watch the log for crashes", "should_trigger": true},
   {"query": "/dev-up 3000", "should_trigger": false},
-  {"query": "/dev-up-agent-browser 3000", "should_trigger": false},
   {"query": "open the app on port 3000 in Claude in Chrome", "should_trigger": false},
   {"query": "test the checkout flow headless with agent-browser on port 3002", "should_trigger": false},
   {"query": "use browse to read the pricing page of example.com", "should_trigger": false},

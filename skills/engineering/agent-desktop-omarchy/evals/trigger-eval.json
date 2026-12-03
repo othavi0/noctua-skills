@@ -7,7 +7,7 @@
   {"query": "drive this Electron app headless and screenshot each step", "should_trigger": true},
   {"query": "abre o app desktop numa janela separada para eu acompanhar enquanto você clica e digita nele", "should_trigger": true},
   {"query": "preciso de evidência em imagem de que o botão Exportar do app desktop funciona", "should_trigger": true},
-  {"query": "/dev-up-agent-browser 3000", "should_trigger": false},
+  {"query": "/browse-up 3000", "should_trigger": false},
   {"query": "scrape the prices from this website", "should_trigger": false},
   {"query": "muda o tema do Omarchy para catppuccin", "should_trigger": false},
   {"query": "add a keybinding for Super+E in Hyprland", "should_trigger": false},

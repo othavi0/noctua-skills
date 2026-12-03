@@ -4,7 +4,7 @@ description: >-
   Starts this project's dev server on one port as a systemd user unit and opens one tab on it in
   the user's own browser through Browse (the `browse` MCP server), logged in as a test user. Use for
   `/browse-up [port]`, or when asked to start, restart, open or watch this project's dev server
-  with Browse. Not for Claude in Chrome (dev-up) or headless testing (dev-up-agent-browser).
+  with Browse. Not for Claude in Chrome (dev-up) or headless testing (agent-browser).
 # argument-hint, allowed-tools and hooks are Claude Code fields, not part of the Agent Skills spec.
 # Drop them before uploading this folder to claude.ai or the Skills API.
 argument-hint: "[port]"
