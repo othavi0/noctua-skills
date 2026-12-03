@@ -119,7 +119,7 @@ before you take a screenshot.
    ```
 
    `serve` returns `STARTED unit=dev-up-PORT log=FILE`. The unit outlives this session's
-   background-task limits, and it is capped at 4G of RAM. After you edit `.env` in this session,
+   background-task limits, and it is capped at 8G of RAM. After you edit `.env` in this session,
    prefix the command with `set -a; . ./.env; set +a;`.
 5. `wait PORT`, as a foreground Bash call with `timeout: 600000`. `READY` → step 3. Any other
    verdict prints the log tail: read it, then

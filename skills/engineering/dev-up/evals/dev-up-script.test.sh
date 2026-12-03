@@ -40,7 +40,7 @@ check "owner on a free port" "$("$DU" owner $P)" "FREE"
 out=$(PATH="$T/bin:$PATH" DEV_UP_PROBE=probe-xyz serve $P -- 'only-on-caller-path; only-in-node-modules; echo "probe=$DEV_UP_PROBE"; exec python3 -m http.server '$P 2>&1)
 check "serve returns once the unit runs" "$(printf '%s' "$out" | head -1)" "STARTED unit=dev-up-$P *"
 check "the server runs as a systemd user unit" "$(active $P)" "active"
-check "serve without --mem caps RAM at 4G and swap at 1G" "$(systemctl --user show -p MemoryMax -p MemorySwapMax --value "dev-up-$P" | tr '\n' ' ')" "4294967296 1073741824 "
+check "serve without --mem caps RAM at 8G and swap at 1G" "$(systemctl --user show -p MemoryMax -p MemorySwapMax --value "dev-up-$P" | tr '\n' ' ')" "8589934592 1073741824 "
 check "wait on a healthy server" "$("$DU" wait $P | head -1)" "READY http=200"
 check "the unit gets the caller's PATH, env and node_modules/.bin" "$(grep -E 'ok$|^probe=' "$DEV_UP_CACHE/$P.log" | tr '\n' ' ')" "caller-path-ok local-bin-ok probe=probe-xyz "
 check "owner names the listener pid and who started it" "$("$DU" owner $P)" "BUSY pid=$(pgrep -f "http.server $P" | head -1) cwd=$T/app mine=yes via=dev-up state=mine"
@@ -161,8 +161,12 @@ mv "$T/log.bak" "$DEV_UP_CACHE/$P.log"
 
 serve $P -- "trap '' TERM; exec python3 -m http.server $P" >/dev/null 2>&1
 "$DU" wait $P >/dev/null
+t0=$(date +%s%N); out=$("$DU" stop $P); t1=$(date +%s%N)
+check "stop sends SIGINT: a server that ignores SIGTERM is gone in under 3 s" "$out $(((t1 - t0) / 1000000 < 3000))" "STOPPED 1"
+serve $P -- "trap '' TERM INT; exec python3 -m http.server $P" >/dev/null 2>&1
+"$DU" wait $P >/dev/null
 t0=$(date +%s); out=$("$DU" stop $P); t1=$(date +%s)
-check "stop kills a server that ignores SIGTERM within 15 s" "$out $((t1 - t0 <= 15))" "STOPPED 1"
+check "a server that ignores SIGINT and SIGTERM still dies by SIGKILL after the 10 s timeout" "$out $((t1 - t0 >= 9 && t1 - t0 <= 15))" "STOPPED 1"
 "$DU" state $P rm
 
 serve $P -- "echo starting; sleep 1; exit 1" >/dev/null 2>&1
