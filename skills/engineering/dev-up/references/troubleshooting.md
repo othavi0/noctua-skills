@@ -53,8 +53,8 @@ reasons after the unit is gone. Read them before relaunching:
 - `result=oom-kill`, or `Killed` with nothing in the log: the kernel OOM killer, systemd-oomd, or the
   unit's own `MemoryMax`. The unit sits in the user manager's `app.slice`, which systemd-oomd
   watches under memory pressure, and it picks the heaviest unit there, often a large dev server.
-  `serve` caps every unit at 4G of RAM and 1G of swap. Relaunch through Restart with a higher cap,
-  `serve --mem 6G --swap 2G`, and tell the user the server outgrew the default.
+  `serve` caps every unit at 8G of RAM and 1G of swap. Relaunch through Restart with a higher cap,
+  `serve --mem 12G --swap 2G`, and tell the user the server outgrew the default.
 - `SIGTERM` while a subagent was working: a delegate killed it by name. Tell delegates that start
   servers to launch through `serve` and stop with `stop <port>`, never `pkill -f`.
 - Relaunch only through `serve`. `nohup`, `setsid` and `disown` put the server outside the unit,

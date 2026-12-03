@@ -15,7 +15,7 @@
 #   serve PORT [--dir DIR] [--mem SIZE] [--swap SIZE] -- CMD
 #                         start CMD (one shell string) as the systemd user unit dev-up-PORT, logging
 #                         to PORT.log, and return: STARTED unit=dev-up-PORT log=FILE. The unit gets
-#                         MemoryMax (default 4G, or DEV_UP_MEM) and MemorySwapMax (default 1G, or
+#                         MemoryMax (default 8G, or DEV_UP_MEM) and MemorySwapMax (default 1G, or
 #                         DEV_UP_SWAP); --mem none lifts both. A server that exits with a failure
 #                         (an error exit, oom-kill) starts again after 1 s, at most 5 starts in
 #                         10 minutes; each fall logs "dev-up: server exited result=R code=C status=S".
@@ -24,8 +24,8 @@
 #   logs PORT [N]         the last N lines of PORT.log (default 40)
 #   watch PORT            the Monitor command: new error lines from the log, minus noise and excludes,
 #                         and every "dev-up: server exited" line
-#   stop PORT [--force]   stop the unit serve started (systemd sends SIGKILL after 10 s), or an
-#                         orphan listener: STOPPED | STILL_BOUND. --force: any listener
+#   stop PORT [--force]   stop the unit serve started (systemd sends SIGINT, then SIGKILL after
+#                         10 s), or an orphan listener: STOPPED | STILL_BOUND. --force: any listener
 #   state PORT init | show | get KEY | set KEY=VALUE... | pause | resume | exclude 'TEXT' | rm
 #   port [START]          the port this checkout used last, which state init records: PORT n.
 #                         With none: NO_PORT next=N (exit 1), the first port nothing listens on,
@@ -220,7 +220,7 @@ cmd_preflight() {
 }
 
 cmd_serve() {
-  local port="$1" dir="$PWD" mem="${DEV_UP_MEM:-4G}" swap="${DEV_UP_SWAP:-1G}"; shift
+  local port="$1" dir="$PWD" mem="${DEV_UP_MEM:-8G}" swap="${DEV_UP_SWAP:-1G}"; shift
   while [ $# -gt 0 ]; do
     case "$1" in
       --dir) dir="${2:-}"; shift 2 ;;
@@ -256,7 +256,10 @@ cmd_serve() {
   local self="${SELF:-$0}"
   case "$self" in *[\$\"\\%]*) die 3 "serve: this script's path has a character systemd would expand: $self" ;; esac
   ( umask 077; printf '%s\n' "$*" >"$(f "$port" cmd)" ) || die 3 "cannot write $(f "$port" cmd)"
-  local -a env=() props=(-p TimeoutStopSec=10 -p Restart=on-failure -p RestartSec=1
+  # A stop sends SIGINT, the Ctrl-C a dev server is written for. next dev let SIGTERM run out the
+  # 10 s and died by SIGKILL (2 of 2 stops; 96 of 172 unit ends in the journal); SIGINT freed the
+  # port in 0.24 to 0.29 s (3 of 3). A server that ignores both still gets SIGKILL after 10 s.
+  local -a env=() props=(-p KillSignal=SIGINT -p TimeoutStopSec=10 -p Restart=on-failure -p RestartSec=1
     -p StartLimitIntervalSec=600 -p StartLimitBurst=5
     -p "ExecStopPost=$(command -v bash) \"$self\" _exited $port")
   for v in $(compgen -e); do env+=(--setenv="$v"); done
@@ -264,6 +267,8 @@ cmd_serve() {
   # Capped by default: an uncapped dev server grew past 5 GiB of RAM and kept 2 to 3 GiB in swap
   # (measured on two servers, 11 Nov 2026), and four of them left the machine without memory. With
   # MemoryMax alone the server spills into swap without limit, so the swap gets its own ceiling.
+  # 8G, not 4G: crm-next's next dev sat at a 4G cap from boot and peaked at 5.7G under 8G, and the
+  # journal holds 18 oom-kills of real ports.
   [ -n "$mem" ] && [ "$mem" != none ] && props+=(-p "MemoryMax=$mem" -p "MemorySwapMax=$swap")
   systemctl --user reset-failed "$(unit "$port")" 2>/dev/null
   systemd-run --user --quiet --collect --unit="$(unit "$port")" --working-directory="$PWD" \

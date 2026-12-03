@@ -5,7 +5,7 @@ as `SKILL.md` spells it, with the skill's base directory filled in.
 
 1. `S owner PORT` and `S state PORT show`.
 2. `via=dev-up`: `S stop PORT`. `stop` stops the unit `dev-up-PORT` that `serve` started, and
-   systemd sends SIGTERM to every process in it and nothing else, then SIGKILL after 10 s.
+   systemd sends SIGINT to every process in it and nothing else, then SIGKILL after 10 s.
    `via=other`: the server was already running before dev-up, or a dev-up older than the
    systemd unit started it, so leave it up unless the user names it; then `S stop PORT --force`.
    `STILL_BOUND` after `--force` means a supervisor respawns it (a `turbo dev` in a terminal, a

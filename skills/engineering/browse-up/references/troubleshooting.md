@@ -49,7 +49,7 @@ starts in 10 minutes. Past that it stays down and a running `wait` says `DIED`.
 relaunch:
 
 - `result=oom-kill`, or `Killed` with nothing in the log: the unit outgrew its memory cap.
-  Restart with a higher cap, `serve PORT --mem 6G --swap 2G ...`, and tell the user. Use
+  Restart with a higher cap, `serve PORT --mem 12G --swap 2G ...`, and tell the user. Use
   `--mem none` only when the user asks.
 - `SIGTERM` while a subagent was working: a delegate killed the server by name. Tell delegates to
   leave the server alone, as [`SKILL.md`](../SKILL.md) says.

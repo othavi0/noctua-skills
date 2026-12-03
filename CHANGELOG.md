@@ -5,6 +5,16 @@ Sem versionamento por tag ainda, este arquivo acompanha o `main`.
 
 ## [Unreleased]
 
+- `dev-up` e `browse-up`: o `stop` manda SIGINT, o Ctrl-C para o qual o dev
+  server é escrito, no lugar do SIGTERM. Com SIGTERM o `next dev` do crm-next
+  esperava os 10 s inteiros e morria por SIGKILL (10,3 s, 2 de 2 paradas; no
+  journal, 96 de 172 fins de unit em portas reais); com SIGINT a porta ficou
+  livre em 0,24 a 0,29 s (3 de 3), sem restart. Um servidor que ignora os dois
+  sinais continua morrendo por SIGKILL depois dos 10 s. O teto padrão de memória
+  sobe de 4G para 8G (o swap fica em 1G): o crm-next ficava no teto de 4G desde
+  o boot e chegou a 5,7G com teto de 8G, e o journal tem 18 oom-kills em portas
+  reais.
+
 - `dev-up-agent-browser` sai do repo. A `dev-up` e a `browse-up` seguem
   levando o mesmo `dev-up.sh`, que perde os comandos só dela (`ab`, `show`,
   `hide`, `login`, `recipe`, `dash` e `browser`), os caminhos `dev-up-ab` de

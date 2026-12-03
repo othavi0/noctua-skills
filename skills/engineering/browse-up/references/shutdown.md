@@ -5,7 +5,7 @@ as [`SKILL.md`](../SKILL.md) spells it, with the skill's base directory filled i
 
 1. `S owner PORT` and `S state PORT show`.
 2. Stop the server.
-   - `via=dev-up` → `S stop PORT`. systemd sends SIGTERM to every process in the unit
+   - `via=dev-up` → `S stop PORT`. systemd sends SIGINT to every process in the unit
      `dev-up-PORT`, then SIGKILL after 10 s.
    - `via=other` → the server was running before this skill. Leave it up unless the user names
      it. Then `S stop PORT --force`. `STILL_BOUND` after `--force` means a supervisor respawns it
