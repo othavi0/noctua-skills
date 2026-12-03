@@ -21,13 +21,15 @@ so it never appears in a tool call or its result.
    return files.path("browse-up-PORT.secret");
    ```
 
-2. Write the password to that path with one Bash call. Use the project's own source for it: a seed
+2. Write the password to that path with one shell call. Use the project's own source for it: a seed
    file, a fixture, or an env variable read through the project's runner.
 
    ```bash
    (umask 077; <command that prints the password> > '<path from step 1>')
    ```
 
+   On Windows without Git Bash, in PowerShell:
+   `<command that prints the password> | Set-Content -NoNewline -LiteralPath '<path from step 1>'`.
    Redirect the output. Do not print the value, and do not paste it into `code`.
 3. Log in with one `execute`. Use the app's sign-in endpoint when it has one: the server log or
    the network panel names it (Better Auth: `/api/auth/sign-in/username` or `/sign-in/email`). A

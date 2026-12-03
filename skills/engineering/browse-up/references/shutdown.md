@@ -1,12 +1,12 @@
 # Shutting down
 
-Run this only when the user asks. `S` stands for the `bash .../scripts/dev-up.sh` command exactly
+Run this only when the user asks. `S` stands for the `node .../scripts/dev-up.cjs` command exactly
 as [`SKILL.md`](../SKILL.md) spells it, with the skill's base directory filled in.
 
 1. `S owner PORT` and `S state PORT show`.
 2. Stop the server.
-   - `via=dev-up` → `S stop PORT`. systemd sends SIGINT to every process in the unit
-     `dev-up-PORT`, then SIGKILL after 10 s.
+   - `via=dev-up` → `S stop PORT`. It sends SIGINT to every process of the service
+     `dev-up-PORT`, then SIGKILL after 10 s. On Windows it ends the process tree at once.
    - `via=other` → the server was running before this skill. Leave it up unless the user names
      it. Then `S stop PORT --force`. `STILL_BOUND` after `--force` means a supervisor respawns it
      (a `turbo dev` in a terminal, a process manager): tell the user and leave it.

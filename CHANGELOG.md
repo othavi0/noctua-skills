@@ -5,6 +5,25 @@ Sem versionamento por tag ainda, este arquivo acompanha o `main`.
 
 ## [Unreleased]
 
+- `browse-up` roda no Windows 10 e 11 nativo, além do Linux. O `dev-up.sh`
+  da skill vira `scripts/dev-up.cjs`, um script Node 20+ sem dependência,
+  com os mesmos comandos e as mesmas linhas de saída. A porta sai do `ss` no
+  Linux e do `netstat -ano` no Windows; o serviço é a unit systemd de antes
+  no Linux e, sem systemd (Windows, ou `DEV_UP_SERVICE=supervisor`), um
+  supervisor em Node que reinicia a falha depois de 1 s, até 5 partidas em 10
+  minutos, e loga a mesma linha `dev-up: server exited`. No Windows não há
+  teto de memória (`--mem` e `--swap` são aceitos e ignorados), o `stop`
+  encerra a árvore na hora e o `owner` diz `cwd=?` para servidor que a skill
+  não subiu. O comando roda no Git Bash quando existe; sem ele, os
+  `NOME=valor` do começo viram ambiente e o resto roda no `cmd.exe`. O
+  `login` faz o POST com `node:http` e o responder de cookie é o próprio
+  script, sem `curl` nem `python3`. O hook passa a ser um `node -e` que vale
+  em bash, PowerShell e `cmd.exe` e nunca falha o prompt, e o
+  `allowed-tools` ganha a forma `PowerShell(...)` de cada regra. A suíte vira
+  `evals/browse-up-script.test.cjs` e roda em CI no `ubuntu-latest` e no
+  `windows-latest` (`.github/workflows/browse-up.yml`). A `dev-up` segue com
+  o `dev-up.sh` em bash, e as duas skills deixam de dividir o script.
+
 - `dev-up`: o texto segue o uso medido em 10 execuções com aba e 40 headless.
   O login de usuário de teste passa a ser o comando `login` (2 chamadas no
   ensaio, contra mediana de 10 pelo clipboard, que disputava o clipboard com o
