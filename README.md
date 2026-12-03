@@ -34,9 +34,11 @@ Prefer to install by hand? Clone the repo and copy a skill folder into
 **[dev-up](./skills/engineering/dev-up/SKILL.md)** starts when dev servers trip
 over each other. Run a few projects at once and the terminals blur together: which
 tab is which port, who threw that error. It starts the server on a port you name,
-opens one pinned browser tab, arms an error watcher whose filter you widen the
-first time a benign error wakes you, and hands control back without disturbing
-anything else already running. In a fresh git worktree it checks for missing
+opens one pinned browser tab, logs in a seeded test user without the password
+passing through a tool call, and hands control back without disturbing anything
+else already running. A hook shows new server errors on your next prompt, so no
+watcher runs unless you ask for one. Asked for headless, it starts the server
+alone and leaves the browser to `agent-browser`. In a fresh git worktree it checks for missing
 `node_modules` first, because a launch that dies on `esbuild: command not found`
 costs a full turn. Needs the
 [claude-in-chrome](https://code.claude.com/docs/en/chrome) browser connection,
