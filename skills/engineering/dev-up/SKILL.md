@@ -73,7 +73,7 @@ command.
 
 `owner PORT` prints `FREE`, or `BUSY pid=N cwd=DIR mine=... via=... state=...`:
 
-- `FREE` → `state PORT init`, then step 2.
+- `FREE` → `state PORT init`, from any folder of the checkout you will serve, then step 2.
 - `mine=yes state=mine` → this session already set it up. `state PORT show` says which piece is
   dead: re-run only that step (4 for the tab).
 - `mine=yes`, any other state → this checkout serves it. `state PORT init`, skip step 2. With
@@ -91,7 +91,8 @@ command.
 ## 2. Start the server
 
 1. `preflight` in the app's directory. Run every `run` line it prints; a `todo` line needs a
-   decision. A `warn pinned port` line means an auth callback or CORS origin expects another port:
+   decision. A `warn pinned port` line means an auth callback or CORS origin is pinned to an address. Even when
+   it names this same port, the host differs (`PORT.localhost`, not `localhost`):
    keep the user's port and prefix the dev command as in [Gotchas](#gotchas). A `warn served` line means this directory already
    runs a dev server on another port, and Next 16 starts one `next dev` per folder: use the server
    that runs, with no question. `state PORT rm`, say the real port in one line, and go back to
@@ -168,7 +169,8 @@ browser tool in its place.
      Miss → `AskUserQuestion` with the local devices, then write both lines for the pick. Copy the
      `deviceId` from a fresh `list_connected_browsers`, since `switch_browser` returns none.
 2. Tab. Every call here waits for the previous one to return, on the same tab:
-   1. `tabs_context_mcp` with `createIfEmpty: true`. Reuse a tab already at `PORT.localhost:PORT`, else
+   1. `tabs_context_mcp` with `createIfEmpty: true`. Reuse a tab already at `PORT.localhost:PORT`, or
+      the empty `chrome://newtab` tab that call just created, else
       `tabs_create_mcp`.
    2. One `browser_batch`: `navigate` to `http://PORT.localhost:PORT`, `read_console_messages`,
       `read_network_requests`, `navigate` to the root again, the title call below,
@@ -192,8 +194,10 @@ browser tool in its place.
         body from the repo's test-user file, such as
         `jq -c --arg u USER '{username:$u, password:.[$u]}' .usuarios-teste.json`; run `login` from
         the folder that path is relative to. `LOGIN http=N cookies=N open=URL` → `navigate` the tab
-        to that URL within 60 s: it sets the session cookies and lands on the app. Confirm the
-        user from the app's session endpoint or the name the page shows, and report that name.
+        to that URL within 60 s, with the title call. The URL is on another port of the same host: a
+        one-shot responder that sets the session cookies and redirects to the app. Confirm the
+        user from the app's session endpoint (Better Auth: `/api/auth/get-session`) or the name the page
+        shows, and report that name.
         - `LOGIN_FAILED http=401` → wrong user or wrong body. Fix it once; apps lock a user after
           a few failures.
         - `LOGIN_FAILED http=403` → the origin variable names another port: [Gotchas](#gotchas).
@@ -202,7 +206,8 @@ browser tool in its place.
         - `NO_COOKIE`, or the app has no sign-in endpoint → ask the user to log in.
       - Any other account (a real one, 2FA, OAuth) → stop and ask the user to log in. Continue
         when they confirm, then navigate to the route you need.
-   4. Smoke, one `browser_batch`: `read_console_messages` (`onlyErrors: true`,
+   4. Smoke, one `browser_batch`: `navigate` to the root with the title call, so the reads have a
+      page load to show, then `read_console_messages` (`onlyErrors: true`,
       `pattern: "error|failed|exception"`), `read_network_requests` (`urlPattern: "/api"` or the
       app's data origin), and `javascript_tool` with `document.visibilityState`.
    5. `state PORT set tab_id=<id>`. This is `TARGET_TAB_ID`, the only tab you act on, and it stays
