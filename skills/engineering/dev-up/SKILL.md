@@ -4,8 +4,8 @@ description: >-
   Starts this project's dev server on one port as a systemd user unit, pins a Claude in Chrome tab
   you own on it, and arms a log watcher, without touching other servers or tabs. Use for
   `/dev-up [port]`, or when asked to start, run, serve, restart, open or watch this project's dev
-  server on a port in the user's own browser. Not for headless or agent-browser testing
-  (dev-up-agent-browser).
+  server on a port in the user's own browser. Not for headless testing
+  (agent-browser).
 # argument-hint, allowed-tools and hooks are Claude Code fields, not part of the Agent Skills spec.
 # Drop them before uploading this folder to claude.ai or the Skills API.
 argument-hint: "[port]"
@@ -120,7 +120,7 @@ command.
 Load every deferred tool the run needs in one call:
 
 ```
-ToolSearch "select:Monitor,TaskStop,mcp__claude-in-chrome__list_connected_browsers,mcp__claude-in-chrome__select_browser,mcp__claude-in-chrome__tabs_context_mcp,mcp__claude-in-chrome__tabs_create_mcp,mcp__claude-in-chrome__navigate,mcp__claude-in-chrome__read_console_messages,mcp__claude-in-chrome__read_network_requests,mcp__claude-in-chrome__browser_batch,mcp__claude-in-chrome__javascript_tool,mcp__claude-in-chrome__tabs_close_mcp"
+ToolSearch "select:Monitor,TaskStop,mcp__claude-in-chrome__list_connected_browsers,mcp__claude-in-chrome__select_browser,mcp__claude-in-chrome__tabs_context_mcp,mcp__claude-in-chrome__tabs_create_mcp,mcp__claude-in-chrome__navigate,mcp__claude-in-chrome__read_console_messages,mcp__claude-in-chrome__read_network_requests,mcp__claude-in-chrome__browser_batch,mcp__claude-in-chrome__javascript_tool,mcp__claude-in-chrome__computer,mcp__claude-in-chrome__tabs_close_mcp"
 ```
 
 No `mcp__claude-in-chrome__*` tool comes back → [`references/setup.md`](references/setup.md).
@@ -168,9 +168,12 @@ Arm one Monitor: command `bash ${CLAUDE_SKILL_DIR}/scripts/dev-up.sh watch PORT`
    3. The URL ended on a login route (`/login`, `/auth`, `/sign-in`, `/entrar`, `/acesso`,
       `/conta`) → stop and ask the user to log in. Credentials are the user's to type, in the tab
       and in curl alike. Continue when they confirm, then navigate to the route you need.
-      That holds for a seeded test user too: every tool that fills this tab takes the value as a
-      parameter, so it would reach the transcript. A test login the agent types belongs to
-      `dev-up-agent-browser`.
+      A seeded test user is the one login you do yourself, and only through the clipboard: every
+      tool that fills this tab takes the value as a parameter, so typing it would put it in the
+      transcript. Pipe the value from the repo's test-user file into the clipboard (`wl-copy`,
+      `pbcopy`) and print only its length, focus the password field with `javascript_tool`, paste
+      with the `computer` key `ctrl+v`, then clear the clipboard. Before submitting, read the
+      field's `value.length`, never the value. With no clipboard tool, ask the user.
    4. Smoke, one `browser_batch`: `read_console_messages` (`onlyErrors: true`,
       `pattern: "error|failed|exception"`), `read_network_requests` (`urlPattern: "/api"` or the
       app's data origin), and `javascript_tool` with `document.visibilityState`.
