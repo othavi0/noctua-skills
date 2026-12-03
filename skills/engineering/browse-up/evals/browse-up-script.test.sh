@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs scripts/dev-up.sh as the browse-up skill against real python http.servers in throwaway git repos.
 # Usage: bash evals/browse-up-script.test.sh   (Linux with a systemd user manager: python3, git, ss, curl,
-# setsid, timeout; docker for bash 3.2)
+# setsid, timeout; node for the second login responder; docker for bash 3.2)
 set -uo pipefail
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 DU="$HERE/scripts/dev-up.sh"
@@ -25,6 +25,7 @@ cleanup() {
     pkill -f "http.server $p" 2>/dev/null
   done
   [ -n "${WATCH:-}" ] && kill -- -"$WATCH" 2>/dev/null
+  [ -n "${FAKE:-}" ] && kill "$FAKE" 2>/dev/null
   rm -rf "$T"
 }
 trap cleanup EXIT
@@ -245,6 +246,89 @@ check "gc keeps a recent port" "$(ls "$DEV_UP_CACHE/2.log" "$DEV_UP_CACHE/1.log"
 check "gc keeps the profile and the ports file" "$("$DU" profile | head -1) $("$DU" port)" "PROFILE * PORT $P3"
 check "port START names the first free port for a new checkout" "$(mkdir -p "$T/fresh" && cd "$T/fresh" && "$DU" port $P3; echo "exit=$?")" "NO_PORT next=$P3*exit=1"
 "$DU" state $P3 rm
+# login: a fake app answers a sign-in POST with two cookies, one HttpOnly, when the password,
+# the content type and the Origin are right, and 401 otherwise.
+PA=$((P + 3)); PF=$((P + 4))
+printf 'hunter2' >"$T/app/.secret"
+python3 - "$PA" >/dev/null 2>&1 <<'PY' &
+import http.server, json, sys
+port = int(sys.argv[1])
+class H(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers.get("content-length", 0)))
+        if self.path == "/form":
+            ok = self.headers.get("content-type") == "application/x-www-form-urlencoded" and body == b"user=u&pass=hunter2"
+        else:
+            ok = self.headers.get("content-type") == "application/json" and json.loads(body or b"{}").get("password") == "hunter2"
+        ok = ok and self.headers.get("origin") == "http://%d.localhost:%d" % (port, port)
+        self.send_response(200 if ok else 401)
+        if ok and self.path != "/nocookie":
+            self.send_header("Set-Cookie", "session_token=tok-s3cr3t; Path=/; HttpOnly; SameSite=Lax")
+            self.send_header("Set-Cookie", "session_data=dat-s3cr3t; Path=/; SameSite=Lax")
+        out = b'{"token":"tok-s3cr3t"}'
+        self.send_header("Content-Length", str(len(out))); self.end_headers(); self.wfile.write(out)
+    def log_message(self, *a): pass
+http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
+PY
+FAKE=$!
+for _ in $(seq 20); do ss -ltnH "sport = :$PA" | grep -q . && break; sleep 0.25; done
+# shellcheck disable=SC2016 # the login command's shell reads the secret, not this one
+JSON='printf "{\"username\":\"u\",\"password\":\"%s\"}" "$(cat .secret)"'
+out=$("$DU" login $PA /api/sign-in -- "$JSON" 2>&1); rc=$?
+printf '%s\n' "$out" >"$T/login-out"
+check "login posts the body and prints the responder URL" "$out exit=$rc" "LOGIN http=200 cookies=2 open=http://$PA.localhost:*/ exit=0"
+check "login leaves no file with the headers" "$(ls "$DEV_UP_CACHE" | grep -c login)" "0"
+url=${out##*open=}
+relay=$(curl -s --noproxy '*' --max-time 5 -D - -o /dev/null "$url" | tr -d '\r')
+check "the responder answers 302" "$(printf '%s\n' "$relay" | head -1)" "HTTP/1.? 302 *"
+check "with both cookies verbatim" "$(printf '%s\n' "$relay" | sed -n 's/^[Ss]et-[Cc]ookie: //p' | tr '\n' '|')" "session_token=tok-s3cr3t; Path=/; HttpOnly; SameSite=Lax|session_data=dat-s3cr3t; Path=/; SameSite=Lax|"
+check "and the app root as Location, never cached" "$(printf '%s\n' "$relay" | grep -iE '^(location|cache-control):' | sort | tr '\n' '|')" "Cache-Control: no-store|Location: http://$PA.localhost:$PA/|"
+sleep 0.3
+check "a second GET finds nothing listening" "$(curl -s --noproxy '*' --max-time 3 -o /dev/null -w '%{http_code}' "$url")" "000"
+out=$("$DU" login $PA /api/sign-in -- 'printf "{\"password\":\"wrong\"}"' 2>&1); rc=$?
+printf '%s\n' "$out" >>"$T/login-out"
+check "a 401 gives LOGIN_FAILED and exit 1" "$out exit=$rc" "LOGIN_FAILED http=401 exit=1"
+check "a failed login leaves no file with the headers" "$(ls "$DEV_UP_CACHE" | grep -c login)" "0"
+out=$("$DU" login $PA /nocookie -- "$JSON" 2>&1); rc=$?
+printf '%s\n' "$out" >>"$T/login-out"
+check "a 2xx without a cookie gives NO_COOKIE and exit 1" "$out exit=$rc" "NO_COOKIE http=200 exit=1"
+# shellcheck disable=SC2016
+out=$("$DU" login $PA /form --type application/x-www-form-urlencoded -- 'printf "user=u&pass=%s" "$(cat .secret)"' 2>&1); rc=$?
+printf '%s\n' "$out" >>"$T/login-out"
+check "--type sets the content type of the post" "$out exit=$rc" "LOGIN http=200 cookies=2 open=* exit=0"
+curl -s --noproxy '*' --max-time 5 -o /dev/null "${out##*open=}"
+check "a failing command posts nothing: CMD_FAILED" "$("$DU" login $PA /api/sign-in -- 'exit 4' 2>&1; echo "exit=$?")" "CMD_FAILED exit=4*exit=1"
+check "login on a port nothing listens on is a negative verdict" "$("$DU" login $PF /api/sign-in -- "$JSON" 2>&1; echo "exit=$?")" "FREE*exit=1"
+mkdir -p "$T/nopy"; printf '#!/bin/sh\nexit 1\n' >"$T/nopy/python3"; chmod +x "$T/nopy/python3"
+if command -v node >/dev/null; then
+  out=$(PATH="$T/nopy:$PATH" "$DU" login $PA /api/sign-in -- "$JSON" 2>&1); rc=$?
+  printf '%s\n' "$out" >>"$T/login-out"
+  check "without a working python3 the responder runs on node" "$out exit=$rc" "LOGIN http=200 cookies=2 open=* exit=0"
+  relay=$(curl -s --noproxy '*' --max-time 5 -D - -o /dev/null "${out##*open=}" | tr -d '\r')
+  check "and hands over the same cookies and Location" "$(printf '%s\n' "$relay" | grep -ciE '^(set-cookie: session_(token|data)=|location: http://'"$PA"'\.localhost:'"$PA"'/$)')" "3"
+  check "node leaves no file with the headers either" "$(ls "$DEV_UP_CACHE" | grep -c login)" "0"
+else
+  echo "skip login on node (no node)"
+fi
+cp "$T/nopy/python3" "$T/nopy/node"
+check "with neither interpreter login refuses before it posts" "$(PATH="$T/nopy:$PATH" "$DU" login $PA /api/sign-in -- "$JSON" 2>&1; echo "exit=$?")" "*python3 or node*exit=3"
+check "no login output holds the password, the response body or a cookie value" "$(grep -cE 'hunter2|s3cr3t|token' "$T/login-out")" "0"
+if command -v docker >/dev/null && docker image inspect bash:3.2 >/dev/null 2>&1; then
+  # bash 3.2 itself on this host, through its own musl loader, so login reaches curl and the app.
+  mkdir -p "$T/b32"
+  docker run --rm --user "$(id -u):$(id -g)" -v "$T/b32:/out" bash:3.2 \
+    sh -c 'cp -L /usr/local/bin/bash /lib/ld-musl-*.so.1 /usr/lib/libncursesw.so.6 /out/'
+  b32() { "$T"/b32/ld-musl-*.so.1 --library-path "$T/b32" "$T/b32/bash" "$@"; }
+  # shellcheck disable=SC2016
+  out=$(b32 -c 'echo "$BASH_VERSION"'; b32 "$DU" login $PA /api/sign-in -- "$JSON" 2>&1; echo "exit=$?")
+  check "login works on bash 3.2" "$(printf '%s' "$out" | tr '\n' ' ')" "3.2.* LOGIN http=200 cookies=2 open=* exit=0"
+  relay=$(curl -s --noproxy '*' --max-time 5 -D - -o /dev/null "$(printf '%s\n' "$out" | sed -n 's/.*open=//p')" | tr -d '\r')
+  check "and its responder sets both cookies" "$(printf '%s\n' "$relay" | grep -ci '^set-cookie: session_')" "2"
+else
+  echo "skip login on bash 3.2 (no docker image bash:3.2)"
+fi
+kill "$FAKE"; FAKE=""
+
 check "help prints the whole header" "$("$DU" help | tail -1)" "# Exit codes: *"
 check "an unknown command lists every command" "$("$DU" bogus | grep -c 'unwatched')" "1"
 TWIN="$HERE/../dev-up/scripts/dev-up.sh"

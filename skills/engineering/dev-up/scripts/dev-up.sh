@@ -38,6 +38,16 @@
 #   group                 the tab group label of this checkout: GROUP label=L. L is the repo name
 #                         (the origin URL's last part, else the main checkout's folder), plus
 #                         " · WORKTREE" in a linked worktree, so each checkout gets its own group
+#   login PORT PATH [--type T] -- CMD
+#                         log the browser in as a seeded test user with no secret in an argument
+#                         or in the output. CMD (one shell string, run here) prints the request
+#                         body; login POSTs it to http://PORT.localhost:PORT + PATH with
+#                         content-type T (default application/json) and the app URL as Origin.
+#                         A 2xx with Set-Cookie: LOGIN http=N cookies=N open=URL. Open URL in the
+#                         tab within 60 s: a one-shot responder on PORT.localhost sets the
+#                         cookies and redirects to the app root. Else LOGIN_FAILED http=N |
+#                         NO_COOKIE http=N | CMD_FAILED exit=N | FREE (nothing listens), exit 1.
+#                         Needs curl and python3 or node (exit 3)
 #   gc                    delete the files of ports that are down and untouched for 7 days
 #                         (DEV_UP_GC_DAYS): REMOVED port=N lines, then GC removed=N kept=N days=N
 #   unwatched             for the UserPromptSubmit hook: this session's dead servers, and the errors
@@ -528,12 +538,98 @@ cmd_group() {
   if [ -n "$gd" ] && [ "$gd" != "$cd" ]; then say "GROUP label=$repo · $(basename "$top")"; else say "GROUP label=$repo"; fi
 }
 
+# The one-shot responder of login. It reads the Set-Cookie lines from the header file, deletes the
+# file, listens on a free port of 127.0.0.1 and prints that port, then answers the first GET with
+# the cookies and a 302 to the app. It exits after that GET, or after 60 s without one.
+RELAY_PY='import os, sys, time, http.server
+hdr, target = sys.argv[1], sys.argv[2]
+with open(hdr, encoding="latin-1") as fh:
+    cookies = [l.split(":", 1)[1].strip() for l in fh if l.lower().startswith("set-cookie:")]
+os.unlink(hdr)
+done = []
+class H(http.server.BaseHTTPRequestHandler):
+    timeout = 5
+    def do_GET(self):
+        self.send_response(302)
+        for c in cookies: self.send_header("Set-Cookie", c)
+        for k, v in (("Location", target), ("Cache-Control", "no-store"), ("Content-Length", "0")): self.send_header(k, v)
+        self.end_headers(); done.append(1)
+    def log_message(self, *a): pass
+s = http.server.HTTPServer(("127.0.0.1", 0), H)
+print(s.server_address[1], flush=True)
+end = time.time() + 60
+while not done and time.time() < end:
+    s.timeout = end - time.time(); s.handle_request()'
+RELAY_JS='const http = require("http"), fs = require("fs");
+const [hdr, target] = process.argv.slice(1);
+const cookies = fs.readFileSync(hdr, "latin1").split(/\r?\n/).filter((l) => /^set-cookie:/i.test(l)).map((l) => l.slice(l.indexOf(":") + 1).trim());
+fs.unlinkSync(hdr);
+const s = http.createServer((q, r) => {
+  if (q.method !== "GET") { r.writeHead(405); r.end(); return; }
+  r.writeHead(302, { "Set-Cookie": cookies, Location: target, "Cache-Control": "no-store", "Content-Length": "0" });
+  r.end(() => process.exit(0));
+});
+s.listen(0, "127.0.0.1", () => console.log(s.address().port));
+setTimeout(() => process.exit(0), 60000);'
+# The probe runs each one: macOS ships a python3 stub that only offers to install the real one.
+relay_cmd() {
+  if python3 -I -c 'import http.server' >/dev/null 2>&1; then say python3
+  elif node -e '' >/dev/null 2>&1; then say node
+  else return 1; fi
+}
+
+# Logs the tab in with no secret in an argument or in the output. CMD prints the sign-in body, curl
+# posts it from stdin and writes the response headers to a 0600 file, and the responder hands their
+# Set-Cookie lines to the browser. Cookies ignore the port, so a responder on PORT.localhost sets
+# them for the app on PORT.localhost:PORT.
+cmd_login() {
+  local port="$1" path="${2:-}" type=application/json app relay body code n hdr rp i
+  [ $# -ge 2 ] && shift 2
+  case "$path" in /*) ;; *) die 2 "login PORT PATH [--type T] -- CMD: PATH starts with /, got '$path'" ;; esac
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --type) type="${2:-}"; shift 2 ;;
+      --) shift; break ;;
+      *) die 2 "login: unknown argument '$1' (the command goes after --)" ;;
+    esac
+  done
+  [ $# -gt 0 ] || die 2 "login: missing the command after --"
+  need_tool
+  have curl || die 3 "login needs curl"
+  relay=$(relay_cmd) || die 3 "login needs python3 or node to hand the cookies to the browser"
+  bound "$port" || { say "FREE: nothing listens on port $port"; return 1; }
+  app="http://$port.localhost:$port"
+  body=$(bash -c "$*" </dev/null) || { say "CMD_FAILED exit=$?"; return 1; }
+  mkdir -p "$CACHE"
+  hdr=$(mktemp "$CACHE/$port.login.XXXXXX") || die 3 "cannot write in $CACHE"
+  # shellcheck disable=SC2064 # hdr is local: the trap takes its value now
+  trap "rm -f $(q "$hdr") $(q "$hdr.port")" EXIT
+  code=$(printf '%s' "$body" | curl -s --noproxy '*' --max-time 60 -o /dev/null -D "$hdr" -w '%{http_code}' \
+    -H "content-type: $type" -H "Origin: $app" --data-binary @- "$app$path")
+  n=$(grep -ci '^set-cookie:' "$hdr")
+  case "$code" in 2??) ;; *) say "LOGIN_FAILED http=${code:-000}"; return 1 ;; esac
+  [ "$n" -gt 0 ] || { say "NO_COOKIE http=$code"; return 1; }
+  if [ "$relay" = node ]; then set -- node -e "$RELAY_JS"; else set -- python3 -I -c "$RELAY_PY"; fi
+  # Its own session, so the harness's cleanup of this call does not take it down.
+  if have setsid; then set -- setsid "$@"; else set -- nohup "$@"; fi
+  "$@" "$hdr" "$app/" </dev/null >"$hdr.port" 2>/dev/null &
+  for i in $(seq 50); do
+    rp=$(cat "$hdr.port" 2>/dev/null)
+    case "$rp" in [0-9]*) break ;; esac
+    sleep 0.1
+  done
+  case "$rp" in
+    [0-9]*) say "LOGIN http=$code cookies=$n open=http://$port.localhost:$rp/" ;;
+    *) kill "$!" 2>/dev/null; die 3 "the cookie responder did not start" ;;
+  esac
+}
+
 cmd="${1:-}"; [ $# -gt 0 ] && shift
 if [ "$cmd" != unwatched ] && [ "$cmd" != _run ] && [ "$cmd" != _exited ] && [ -n "$SELF" ] && [ "$SELF" != "$CACHE/dev-up.sh" ]; then
   mkdir -p "$CACHE" && ln -sf "$SELF" "$CACHE/dev-up.sh"
 fi
 case "$cmd" in
-  owner|serve|wait|logs|watch|stop|state|_run|_exited) need_port "${1:-}" ;;
+  owner|serve|wait|logs|watch|stop|state|login|_run|_exited) need_port "${1:-}" ;;
 esac
 case "$cmd" in
   owner) cmd_owner "$1" ;;
@@ -550,6 +646,7 @@ case "$cmd" in
   port) cmd_port "${1:-}" ;;
   profile) cmd_profile ;;
   group) cmd_group ;;
+  login) cmd_login "$@" ;;
   gc) cmd_gc ;;
   unwatched) cmd_unwatched ;;
   -h|--help|help|'') usage ;;
