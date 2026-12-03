@@ -5,6 +5,23 @@ Sem versionamento por tag ainda, este arquivo acompanha o `main`.
 
 ## [Unreleased]
 
+- `dev-up` e `browse-up`: comando novo `login PORT PATH [--type T] -- CMD`, que
+  loga a aba como usuário de teste semeado sem a senha nem o token da sessão
+  aparecerem em parâmetro de ferramenta ou na saída. O CMD imprime o corpo, o
+  `curl` faz o POST para `http://PORT.localhost:PORT` + PATH com o `Origin` do
+  app, e as linhas `Set-Cookie` da resposta vão para um responder de uma
+  requisição só em `PORT.localhost:PORTA_LIVRE`, que as entrega ao navegador com
+  um 302 para a raiz do app e sai (ou sai sozinho em 60 s). Cookie ignora a
+  porta, então valem para o app. Saída: `LOGIN http=N cookies=N open=URL`, ou
+  `LOGIN_FAILED`, `NO_COOKIE`, `CMD_FAILED` e `FREE` com exit 1. O responder
+  roda em `python3`, ou em `node` quando não há `python3` que funcione. O login
+  pelo clipboard levava mediana de 10 chamadas (2 a 21, 7 runs) e disputava o
+  clipboard do user; o protótipo deste desenho levou 2 e logou de primeira. A
+  suíte ganha um app falso com dois cookies (um HttpOnly) e confere o 302, os
+  cookies literais, o segundo GET sem ninguém ouvindo, o 401, que nenhuma saída
+  traz senha, corpo ou cookie, que o arquivo de headers some, o caminho do
+  `node` e o login no bash 3.2.
+
 - `dev-up` e `browse-up`: o `stop` manda SIGINT, o Ctrl-C para o qual o dev
   server é escrito, no lugar do SIGTERM. Com SIGTERM o `next dev` do crm-next
   esperava os 10 s inteiros e morria por SIGKILL (10,3 s, 2 de 2 paradas; no

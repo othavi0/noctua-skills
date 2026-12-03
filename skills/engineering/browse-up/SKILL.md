@@ -19,6 +19,7 @@ allowed-tools:
   - Bash(bash ${CLAUDE_SKILL_DIR}/scripts/dev-up.sh port)
   - Bash(bash ${CLAUDE_SKILL_DIR}/scripts/dev-up.sh profile)
   - Bash(bash ${CLAUDE_SKILL_DIR}/scripts/dev-up.sh group)
+  - Bash(bash ${CLAUDE_SKILL_DIR}/scripts/dev-up.sh login *)
 hooks:
   UserPromptSubmit:
     - hooks:
