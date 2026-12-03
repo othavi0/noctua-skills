@@ -78,7 +78,7 @@ command.
   dead: re-run only that step (4 for the tab).
 - `mine=yes`, any other state → this checkout serves it. `state PORT init`, skip step 2. With
   `via=other` the server writes no log here, and the hook only reports it going down.
-- `mine=worktree` → another worktree of this repo serves other code. Leave it up, with no question:
+- `mine=worktree`, whatever `state=` says → another worktree of this repo serves other code. Leave it up, with no question:
   run step 1 again on the next port up until `owner` prints `FREE`, serve this checkout there, and
   tell the user the real port in one line.
 - `mine=orphan` → the server's working directory was deleted, so it serves a removed worktree.
@@ -90,7 +90,7 @@ command.
 
 ## 2. Start the server
 
-1. `preflight` in the app's directory. Run every `run` line it prints; a `todo` line needs a
+1. `preflight`, with no port, in the app's directory. Run every `run` line it prints; a `todo` line needs a
    decision. A `warn pinned port` line means an auth callback or CORS origin is pinned to an address. Even when
    it names this same port, the host differs (`PORT.localhost`, not `localhost`):
    keep the user's port and prefix the dev command as in [Gotchas](#gotchas). A `warn served` line means this directory already
@@ -118,7 +118,7 @@ command.
    swap. `--mem SIZE` and `--swap SIZE` change the caps; `--mem none` lifts both, only when the
    user asks.
    After editing `.env` this session, prefix the command with `set -a; . ./.env; set +a;`.
-5. Wait with a foreground Bash call and `timeout: 600000`: `wait PORT`. `READY` → step 3. Any other
+5. Wait with a foreground Bash call and `timeout: 600000`: `wait PORT`. `READY` → the next step of your invocation. Any other
    verdict (`DIED`, `HTTP_5XX`, `BUSY_OTHER`, `BOUND_NO_HTTP`, `TIMEOUT`) comes with the log tail:
    read it, then [`references/troubleshooting.md`](references/troubleshooting.md).
 
@@ -186,18 +186,19 @@ browser tool in its place.
         transcript.
 
         ```bash
-        bash ${CLAUDE_SKILL_DIR}/scripts/dev-up.sh login PORT <sign-in path> -- '<command that prints the request body>'
+        bash ${CLAUDE_SKILL_DIR}/scripts/dev-up.sh login PORT <sign-in path> -- "<command that prints the request body>"
         ```
 
         The path is the app's sign-in endpoint, which the repo or the server log names (Better
         Auth: `/api/auth/sign-in/username` or `/api/auth/sign-in/email`). The command builds the
         body from the repo's test-user file, such as
-        `jq -c --arg u USER '{username:$u, password:.[$u]}' .usuarios-teste.json`; run `login` from
-        the folder that path is relative to. `LOGIN http=N cookies=N open=URL` → `navigate` the tab
-        to that URL within 60 s, with the title call. The URL is on another port of the same host: a
+        `-- "jq -c --arg u USER '{username:\$u, password:.[\$u]}' .usuarios-teste.json"`; run `login`
+        from the folder that path is relative to. The app's login form names which endpoint it posts to. `LOGIN http=N cookies=N open=URL` → `navigate` the tab
+        to that URL within 60 s, with the title call; later than that, run `login` again. The URL is on another port of the same host: a
         one-shot responder that sets the session cookies and redirects to the app. Confirm the
         user from the app's session endpoint (Better Auth: `/api/auth/get-session`) or the name the page
-        shows, and report that name.
+        shows, and report that name. Read only the user name out of that endpoint: the rest of its
+        answer is the session token.
         - `LOGIN_FAILED http=401` → wrong user or wrong body. Fix it once; apps lock a user after
           a few failures.
         - `LOGIN_FAILED http=403` → the origin variable names another port: [Gotchas](#gotchas).
@@ -280,11 +281,12 @@ For an agent that tests with `agent-browser`, after steps 1 and 2:
 - A session isolated in a worktree refuses a command with the word `eval` in it. Read the page
   with `snapshot`, `get` and `find`, or use the project's wrapper for scripts when it has one.
 - When the test ends, shut down what you started, with no request:
-  `agent-browser --session devup-PORT close`, `stop PORT`, `state PORT rm`.
+  `agent-browser --session devup-PORT close`, `stop PORT`, `state PORT rm`. That is the whole
+  shutdown here.
 
 ## Shutting down
 
 A server and a tab the user asked for stay up until the user asks for a shutdown. What a run
 started only to check its own work (a proof step, a headless test, a prototype) comes down when the
-check ends, and the handback says so. Either way, follow
+check ends, and the handback says so. With a tab, follow
 [`references/shutdown.md`](references/shutdown.md).
