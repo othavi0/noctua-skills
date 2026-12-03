@@ -1,6 +1,7 @@
 # Shutting down
 
-Run this only when the user asks. `S` stands for the `bash .../scripts/dev-up.sh` command exactly
+Run this when the user asks, or at the end of a run that started the server only to check its own
+work. `S` stands for the `bash .../scripts/dev-up.sh` command exactly
 as `SKILL.md` spells it, with the skill's base directory filled in.
 
 1. `S owner PORT` and `S state PORT show`.

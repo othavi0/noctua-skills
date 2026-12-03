@@ -2,10 +2,10 @@
 name: dev-up
 description: >-
   Starts this project's dev server on one port as a systemd user unit, pins a Claude in Chrome tab
-  you own on it, and arms a log watcher, without touching other servers or tabs. Use for
+  you own on it, and logs in a test user, without touching other servers or tabs. Use for
   `/dev-up [port]`, or when asked to start, run, serve, restart, open or watch this project's dev
-  server on a port in the user's own browser. Not for headless testing
-  (agent-browser).
+  server on a port in the user's own browser. Asked for
+  headless, or run by an agent that tests with agent-browser, it starts the server and no tab.
 # argument-hint, allowed-tools and hooks are Claude Code fields, not part of the Agent Skills spec.
 # Drop them before uploading this folder to claude.ai or the Skills API.
 argument-hint: "[port]"
@@ -25,8 +25,8 @@ hooks:
 
 # dev-up
 
-One dev server on one **port**, one browser **tab** you own at that port, one **watcher** on the
-log. The port is the key: the server binds it, the tab points at it, and every file in
+One dev server on one **port**, one browser **tab** you own at that port, one **log** the
+skill's hook reads for errors. The port is the key: the server binds it, the tab points at it, and every file in
 `~/.cache/dev-up/` is named after it.
 
 `scripts/dev-up.sh` does the mechanical part. A command below such as `owner PORT` is the Bash call
@@ -39,16 +39,21 @@ command.
 
 ## Invocation
 
-- `/dev-up PORT`: the full flow below.
-- The argument is a URL: open a tab on it (steps 4.1 to 4.2.4 with that URL). No server, watcher
-  or state.
+- `/dev-up PORT`: steps 1, 2, 4 and 5.
+- The request says headless or agent-browser, or you are an agent testing with no user at the tab:
+  steps 1 and 2, then [Headless](#headless). No tab.
+- The argument is a URL: open a tab on it (steps 4.1 to 4.2.4 with that URL). No server or state.
 - No argument: a `.state` of this checkout with a live port → use that port and say so in one line.
   No `dev` script in the folder → say there is nothing to run. Otherwise ask for the port.
-- Called in the middle of other work, as a proof step: run every step anyway. The handback becomes
-  one line in that task's report.
+- Called in the middle of other work, to check that work, with no request to see the result: run
+  the steps, then shut down what this run started as [Shutting down](#shutting-down) says. The
+  handback becomes one line in that task's report.
 
 ## Gotchas
 
+- Every server goes through `serve`, a static folder or a prototype too:
+  `serve PORT -- 'python3 -m http.server PORT'`. A background process ended with `pkill -f` takes
+  other sessions' servers down with it.
 - `S="bash ..."; $S owner 3000`, or the path inside an `eval` string, misses `allowed-tools`, and a
   session isolated in a worktree refuses it as "a command whose name is computed at runtime".
   Paste the whole path on every call.
@@ -70,11 +75,12 @@ command.
 
 - `FREE` → `state PORT init`, then step 2.
 - `mine=yes state=mine` → this session already set it up. `state PORT show` says which piece is
-  dead: re-run only that step (3 for the watcher, 4 for the tab).
+  dead: re-run only that step (4 for the tab).
 - `mine=yes`, any other state → this checkout serves it. `state PORT init`, skip step 2. With
-  `via=other` the server writes no log here, and the watcher only reports it going down.
-- `mine=worktree` → another worktree of this repo serves different code. Ask the user: reuse it as
-  is, or run Restart from this checkout.
+  `via=other` the server writes no log here, and the hook only reports it going down.
+- `mine=worktree` → another worktree of this repo serves other code. Leave it up, with no question:
+  run step 1 again on the next port up until `owner` prints `FREE`, serve this checkout there, and
+  tell the user the real port in one line.
 - `mine=orphan` → the server's working directory was deleted, so it serves a removed worktree.
   `stop PORT` without asking; it prints `STOPPED orphan pid=N cwd=DIR`. Tell the user that PID and
   cwd in one line, then `state PORT init` and step 2.
@@ -115,35 +121,40 @@ command.
    verdict (`DIED`, `HTTP_5XX`, `BUSY_OTHER`, `BOUND_NO_HTTP`, `TIMEOUT`) comes with the log tail:
    read it, then [`references/troubleshooting.md`](references/troubleshooting.md).
 
-## 3. Arm the watcher
+## 3. Server errors
 
-Load every deferred tool the run needs in one call:
+On the user's next prompt the skill's hook prints the error lines the log got since the last one,
+and says when the server is down. That covers a normal run, so arm no watcher. Read `logs PORT`
+yourself when an action in the tab fails.
 
-```
-ToolSearch "select:Monitor,TaskStop,mcp__claude-in-chrome__list_connected_browsers,mcp__claude-in-chrome__select_browser,mcp__claude-in-chrome__tabs_context_mcp,mcp__claude-in-chrome__tabs_create_mcp,mcp__claude-in-chrome__navigate,mcp__claude-in-chrome__read_console_messages,mcp__claude-in-chrome__read_network_requests,mcp__claude-in-chrome__browser_batch,mcp__claude-in-chrome__javascript_tool,mcp__claude-in-chrome__computer,mcp__claude-in-chrome__tabs_close_mcp"
-```
-
-No `mcp__claude-in-chrome__*` tool comes back → [`references/setup.md`](references/setup.md).
-
-Arm one Monitor: command `bash ${CLAUDE_SKILL_DIR}/scripts/dev-up.sh watch PORT`, description
+Arm a watcher only when the user asks to watch the log, or tests in the tab by hand while you
+wait. Load `Monitor` and `TaskStop` with `ToolSearch "select:Monitor,TaskStop"` and arm one
+Monitor: command `bash ${CLAUDE_SKILL_DIR}/scripts/dev-up.sh watch PORT`, description
 `errors on port PORT`, `timeout_ms: 1800000` (the tool's ceiling). Its return reads `Monitor started
-(task <id>, ...)`: run `state PORT set watcher_task=<id>`. `state PORT show` reports
-`watcher_alive` from the watcher's own process; `TaskList` never lists a Monitor.
+(task <id>, ...)`: run `state PORT set watcher_task=<id>`.
 
 - Expiry → let it lapse. The expiry still wakes a turn, and that reply never mentions the watcher:
-  it repeats the action that waits on the user, or the last result the user has not seen, and
-  nothing else. On the user's next prompt the skill's hook prints the error lines the log got
-  since the last prompt. Re-arm only while the user is testing in the tab.
-- A real error → report it.
-- A transient blip (DNS `EAI_AGAIN`, one failed external call, a `DeprecationWarning`) → ignore it.
+  it repeats the action that waits on the user, or the last result the user has not seen.
+- A real error → report it. A transient blip (DNS `EAI_AGAIN`, one failed external call, a
+  `DeprecationWarning`) → ignore it.
 - A recurring line that changes nothing the user sees → `state PORT exclude '<literal text from the
-  line>'`, `TaskStop` the watcher, re-arm. Keep HMR errors (`ReferenceError`, `Module not found`)
-  out of the excludes: after an edit they are real bugs.
+  line>'`; with a watcher armed, `TaskStop` it and arm it again. Keep HMR errors (`ReferenceError`,
+  `Module not found`) out of the excludes: after an edit they are real bugs.
 - Before you or a subagent edits code this server serves, installs deps, or runs a migration:
-  `TaskStop` the watcher and run `state PORT pause`, which keeps the hook quiet. Re-arm when that
-  round ends (typecheck or tests green).
+  `state PORT pause`, which keeps the hook quiet, and `TaskStop` an armed watcher. `state PORT
+  resume` when that round ends (typecheck or tests green).
 
 ## 4. Pin the tab
+
+Load the browser tools in one call:
+
+```
+ToolSearch "select:mcp__claude-in-chrome__list_connected_browsers,mcp__claude-in-chrome__select_browser,mcp__claude-in-chrome__tabs_context_mcp,mcp__claude-in-chrome__tabs_create_mcp,mcp__claude-in-chrome__navigate,mcp__claude-in-chrome__read_console_messages,mcp__claude-in-chrome__read_network_requests,mcp__claude-in-chrome__browser_batch,mcp__claude-in-chrome__javascript_tool,mcp__claude-in-chrome__tabs_close_mcp"
+```
+
+No `mcp__claude-in-chrome__*` tool comes back → [`references/setup.md`](references/setup.md). With
+no local browser connected, ask the user to connect it and wait: never open the app with another
+browser tool in its place.
 
 1. Browser. `list_connected_browsers`, then keep only devices on this machine, since `localhost`
    resolves only here: `onThisComputer: true` when the field is present, else `isLocal: true`.
@@ -166,14 +177,31 @@ Arm one Monitor: command `bash ${CLAUDE_SKILL_DIR}/scripts/dev-up.sh watch PORT`
       the recording before the second `navigate` reloads the page, so never report them as a
       smoke result. The last call gives the real URL, after any login redirect.
    3. The URL ended on a login route (`/login`, `/auth`, `/sign-in`, `/entrar`, `/acesso`,
-      `/conta`) → stop and ask the user to log in. Credentials are the user's to type, in the tab
-      and in curl alike. Continue when they confirm, then navigate to the route you need.
-      A seeded test user is the one login you do yourself, and only through the clipboard: every
-      tool that fills this tab takes the value as a parameter, so typing it would put it in the
-      transcript. Pipe the value from the repo's test-user file into the clipboard (`wl-copy`,
-      `pbcopy`) and print only its length, focus the password field with `javascript_tool`, paste
-      with the `computer` key `ctrl+v`, then clear the clipboard. Before submitting, read the
-      field's `value.length`, never the value. With no clipboard tool, ask the user.
+      `/conta`) → log in, by whose account it is.
+      - A seeded test user of this local app, when the request names one or the repo documents a
+        test login: you log in, with `login`. Never ask the user for a test password and never
+        type or paste one into the tab: a value a tool fills is a parameter, and it reaches the
+        transcript.
+
+        ```bash
+        bash ${CLAUDE_SKILL_DIR}/scripts/dev-up.sh login PORT <sign-in path> -- '<command that prints the request body>'
+        ```
+
+        The path is the app's sign-in endpoint, which the repo or the server log names (Better
+        Auth: `/api/auth/sign-in/username` or `/api/auth/sign-in/email`). The command builds the
+        body from the repo's test-user file, such as
+        `jq -c --arg u USER '{username:$u, password:.[$u]}' .usuarios-teste.json`; run `login` from
+        the folder that path is relative to. `LOGIN http=N cookies=N open=URL` → `navigate` the tab
+        to that URL within 60 s: it sets the session cookies and lands on the app. Confirm the
+        user from the app's session endpoint or the name the page shows, and report that name.
+        - `LOGIN_FAILED http=401` → wrong user or wrong body. Fix it once; apps lock a user after
+          a few failures.
+        - `LOGIN_FAILED http=403` → the origin variable names another port: [Gotchas](#gotchas).
+        - `LOGIN_FAILED http=5xx` → `logs PORT`. The database is usually down, which `wait` does
+          not see.
+        - `NO_COOKIE`, or the app has no sign-in endpoint → ask the user to log in.
+      - Any other account (a real one, 2FA, OAuth) → stop and ask the user to log in. Continue
+        when they confirm, then navigate to the route you need.
    4. Smoke, one `browser_batch`: `read_console_messages` (`onlyErrors: true`,
       `pattern: "error|failed|exception"`), `read_network_requests` (`urlPattern: "/api"` or the
       app's data origin), and `javascript_tool` with `document.visibilityState`.
@@ -207,8 +235,8 @@ reload, from HMR or the browser, drops it until the next `navigate`.
 
 ## 5. Hand back
 
-`state PORT show` lists the task ids, the tab id, and whether server and watcher are alive. Report
-the port, the log path, the tab id, the watcher id, and the smoke result: clean, the boot errors it
+`state PORT show` lists the tab id and whether the server is alive. Report the port, the log path,
+the logged-in user, the tab id, and the smoke result: clean, the boot errors it
 found, or `hidden`, which means screenshots and clicks stall until the user brings the tab forward.
 
 ## Restart
@@ -223,7 +251,8 @@ For new code, a new `.env`, or another worktree on the same port. Keep the port:
 3. Another worktree → `preflight` there first.
 4. Launch and wait as in step 2.4 and 2.5, with `--dir` pointing at the code to serve. `wait`
    answers `READY` only when the listener runs inside the unit `dev-up-PORT`.
-5. Re-arm the watcher only when `state PORT show` says it is dead. Navigate the tab to the root
+5. Re-arm a watcher only when one was armed and `state PORT show` says it is dead. Navigate the
+   tab to the root
    again, with the title call.
 
 ## After setup
@@ -234,8 +263,23 @@ For new code, a new `.env`, or another worktree on the same port. Keep the port:
 - Back after a compaction, a restart or long subagent work → `owner PORT` and `state PORT show`,
   then re-run the step of each dead piece.
 
+## Headless
+
+For an agent that tests with `agent-browser`, after steps 1 and 2:
+
+- The app is at `http://PORT.localhost:PORT`. Every `agent-browser` call carries
+  `--session devup-PORT`: each Bash call is a new shell, and a call without the name lands in the
+  shared `default` session.
+- Log in with the project's own test-login command when it has one. Else `login` as in step 4.2.3,
+  and open its URL with `agent-browser --session devup-PORT open URL`.
+- A session isolated in a worktree refuses a command with the word `eval` in it. Read the page
+  with `snapshot`, `get` and `find`, or use the project's wrapper for scripts when it has one.
+- When the test ends, shut down what you started, with no request:
+  `agent-browser --session devup-PORT close`, `stop PORT`, `state PORT rm`.
+
 ## Shutting down
 
-Server, watcher and tab belong to the user and stay up until the user asks for a shutdown. Running
-autonomously, leave them up and say so in the handback. When the user asks, follow
+A server and a tab the user asked for stay up until the user asks for a shutdown. What a run
+started only to check its own work (a proof step, a headless test, a prototype) comes down when the
+check ends, and the handback says so. Either way, follow
 [`references/shutdown.md`](references/shutdown.md).
