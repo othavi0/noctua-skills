@@ -5,6 +5,12 @@ Sem versionamento por tag ainda, este arquivo acompanha o `main`.
 
 ## [Unreleased]
 
+- `dev-up`: o login de usuário de teste semeado passa a ser do agente, pelo
+  clipboard (`wl-copy` ou `pbcopy` e `ctrl+v`), sem a senha virar parâmetro de
+  ferramenta. Antes o passo mandava parar e apontava para a
+  `dev-up-agent-browser`, que nem toda instalação tem. A descrição passa a
+  indicar o `agent-browser` para teste headless.
+
 - `browse-up`: um grupo de abas por checkout. Nenhuma das 6 sessões que usaram
   a skill passava `group`, e a extensão em `grouping: shared` juntava as abas de
   crm-next, site e corridas num grupo só. `dev-up.sh group` dá o rótulo (o nome
