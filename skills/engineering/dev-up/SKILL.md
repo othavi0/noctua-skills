@@ -16,7 +16,6 @@ allowed-tools:
   - Bash(bash ${CLAUDE_SKILL_DIR}/scripts/dev-up.sh logs *)
   - Bash(bash ${CLAUDE_SKILL_DIR}/scripts/dev-up.sh watch *)
   - Bash(bash ${CLAUDE_SKILL_DIR}/scripts/dev-up.sh state *)
-  - Bash(bash ${CLAUDE_SKILL_DIR}/scripts/dev-up.sh login *)
 hooks:
   UserPromptSubmit:
     - hooks:
