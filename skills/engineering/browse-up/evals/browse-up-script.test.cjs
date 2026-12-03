@@ -175,11 +175,12 @@ const s = net.createServer().listen(+port, '127.0.0.1', () => {
   if (SYSTEMD) {
     check('the server runs as a systemd user unit', active(P), 'active');
     check('serve without --mem caps RAM at 8G and swap at 1G', unitShow(P, 'MemoryMax', 'MemorySwapMax'), '8589934592 1073741824');
-  } else {
+  }
+  check('wait on a healthy server', lines(wait(P).out)[0], 'READY http=200');
+  if (!SYSTEMD) {
     const s = svc(P);
     check('the server runs under a live supervisor', `${!!s && alive(s.supervisor)} ${!!s && alive(s.child)}`, 'true true');
   }
-  check('wait on a healthy server', lines(wait(P).out)[0], 'READY http=200');
   check("the server gets the caller's PATH, env and node_modules/.bin",
     lines(read(path.join(cache(), `${P}.log`))).filter((l) => /ok$|^probe=/.test(l.trimEnd())).map((l) => l.trimEnd()).join(' '),
     'caller-path-ok local-bin-ok probe=probe-xyz');

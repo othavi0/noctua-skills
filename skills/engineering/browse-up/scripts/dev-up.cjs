@@ -460,11 +460,14 @@ async function cmdSupervise(port) {
     const cmd = read(f(port, 'cmd'));
     if (cmd === null) end();
     const spec = shellSpec(f(port, 'cmd'), cmd, process.env);
-    const log = fs.openSync(f(port, 'log'), 'a');
+    // Git Bash does not write to a handle opened for appending only, so on Windows the output
+    // comes through a pipe and this process appends it to the log.
+    const log = WIN ? 'pipe' : fs.openSync(f(port, 'log'), 'a');
     let child;
     try {
       child = cp.spawn(spec.file, spec.args, { ...spec.opts, stdio: ['ignore', log, log], detached: !WIN, windowsHide: true });
-    } finally { fs.closeSync(log); }
+    } finally { if (!WIN) fs.closeSync(log); }
+    if (WIN) for (const s of [child.stdout, child.stderr]) s && s.on('data', (d) => fs.appendFileSync(f(port, 'log'), d));
     const done = new Promise((r) => { child.on('exit', (code, sig) => r({ code, sig })); child.on('error', () => r({ code: 127, sig: null })); });
     svc.child = child.pid || null;
     save();
