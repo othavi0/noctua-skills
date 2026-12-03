@@ -5,6 +5,16 @@ Sem versionamento por tag ainda, este arquivo acompanha o `main`.
 
 ## [Unreleased]
 
+- `dev-up`: o texto segue o uso medido em 10 execuções com aba e 40 headless.
+  O login de usuário de teste passa a ser o comando `login` (2 chamadas no
+  ensaio, contra mediana de 10 pelo clipboard, que disputava o clipboard com o
+  usuário). O watcher deixa de ser armado por padrão: de 24 armados, 2 trouxeram
+  erro real e 13 acordaram um turno ao expirar; o hook já mostra os erros no
+  prompt seguinte. Ganha o ramo headless para o `agent-browser` (só servidor,
+  sessão `devup-PORT`), a regra de derrubar o que a execução subiu só para
+  conferir o próprio trabalho, e `mine=worktree` serve na próxima porta livre
+  em vez de perguntar. Todo servidor passa pelo `serve`, protótipo também.
+
 - `dev-up` e `browse-up`: comando novo `login PORT PATH [--type T] -- CMD`, que
   loga a aba como usuário de teste semeado sem a senha nem o token da sessão
   aparecerem em parâmetro de ferramenta ou na saída. O CMD imprime o corpo, o
