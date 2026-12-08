@@ -596,17 +596,15 @@ relay_cmd() {
   else return 1; fi
 }
 
-# Prints " code=CODE" when file $2 holds JSON with a string "code" field, read with interpreter $1.
-# CODE keeps only [A-Za-z0-9_-], at most 40 characters: nothing else of the answer is printed.
 json_code() {
-  local c
-  if [ "$1" = node ]; then
-    c=$(node -e 'try { const c = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).code; if (typeof c === "string") process.stdout.write(c) } catch (e) {}' "$2" 2>/dev/null)
+  local interpreter=$1 body_file=$2 c
+  if [ "$interpreter" = node ]; then
+    c=$(node -e 'try { const c = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).code; if (typeof c === "string") process.stdout.write(c) } catch (e) {}' "$body_file" 2>/dev/null)
   else
     c=$(python3 -I -c 'import json, sys
 try: c = json.load(open(sys.argv[1])).get("code")
 except Exception: c = None
-if isinstance(c, str): sys.stdout.write(c)' "$2" 2>/dev/null)
+if isinstance(c, str): sys.stdout.write(c)' "$body_file" 2>/dev/null)
   fi
   c=$(printf '%s' "$c" | tr -cd 'A-Za-z0-9_-' | cut -c1-40)
   [ -z "$c" ] || printf ' code=%s' "$c"

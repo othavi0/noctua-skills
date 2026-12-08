@@ -253,7 +253,7 @@ app_dir: apps/web
 port: 3001
 dev: BETTER_AUTH_URL=http://PORT.localhost:PORT next dev --port PORT
 login: /api/auth/sign-in/username -- jq -c --arg u USER '{username:$u, password:.[$u]}' .usuarios-teste.json
-session: /api/auth/get-session → user.name
+session: GET /api/auth/get-session → user.username
 users: .usuarios-teste.json, an object {user: password}; default user teste-admin
 ```
 
