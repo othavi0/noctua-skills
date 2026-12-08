@@ -37,6 +37,11 @@
 //                         counting up from START, else from the profile's "port:" line; plain
 //                         NO_PORT when neither names one. Each worktree keeps its own port, and
 //                         so its own login
+//   plan [PORT]           steps 0 and 1 in one call, read only, exit 0: the port line (PORT n, or
+//                         NO_PORT next=N, or NO_PORT; PORT is the argument when given), GROUP
+//                         label=L, OWNER and the owner line for that port or for next= (left out
+//                         after a plain NO_PORT), then PROFILE file=F and the file, or NO_PROFILE
+//                         file=F, always last
 //   profile               what a run needs to know about this repo, written once and shared by
 //                         every worktree and clone: PROFILE file=F and the file | NO_PROFILE file=F
 //                         (exit 1). The agent writes F itself. It holds no password
@@ -343,7 +348,7 @@ const systemd = {
       ...Object.keys(env).filter((k) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(k)).map((k) => `--setenv=${k}`),
       ...props.flatMap((p) => ['-p', p]), '--', bash, f(port, 'cmd')];
     const r = cp.spawnSync('systemd-run', args, { env, stdio: ['ignore', 'ignore', 'inherit'] });
-    if (r.status !== 0) die(3, `systemd-run could not start ${unit(port)}`);
+    if (r.status !== 0) die(3, `systemd-run could not start ${unit(port)}, and the unit may be half loaded: read logs ${port}, then stop ${port} before you serve again`);
   },
   stop(port) {
     fs.writeFileSync(f(port, 'stopping'), '');
@@ -381,7 +386,7 @@ const supervisor = {
       const svc = readSvc(port);
       if (svc && svc.supervisor === c.pid) return;
     }
-    die(3, `the supervisor of ${unit(port)} did not start`);
+    die(3, `the supervisor of ${unit(port)} did not start within 15 s and may still come up: read logs ${port}, then stop ${port} before you serve again`);
   },
   stop(port) {
     fs.writeFileSync(f(port, 'stopping'), '');
@@ -587,21 +592,27 @@ function portRecord(port) {
   writeAtomic(path.join(CACHE, 'ports'), [...keep, [port, top]].map((r) => r.join('\t')).join('\n') + '\n');
 }
 
-function cmdPort(start) {
+// { port, line }: the port this checkout used last, else the first free one from START or the
+// profile's port: line, else none.
+function pickPort(start) {
   const top = toplevel(process.cwd());
   const mine = portLines().filter(([, d]) => samePath(d, top)).pop();
-  if (mine) { say(`PORT ${mine[0]}`); return 0; }
+  if (mine) return { port: mine[0], line: `PORT ${mine[0]}` };
   let port = start;
   if (!port) {
     const m = /^port:[ \t]*(.*)$/m.exec(read(profileFile()) || '');
     port = m ? m[1].trim() : '';
   }
-  if (!/^\d+$/.test(port)) { say('NO_PORT'); return 1; }
+  if (!/^\d+$/.test(port)) return { port: '', line: 'NO_PORT' };
   const taken = new Set(listeners().map((l) => l.port));
   let p = +port;
   for (let tries = 0; taken.has(p) && tries < 100; tries++) p++;
-  say(`NO_PORT next=${p}`);
-  return 1;
+  return { port: String(p), line: `NO_PORT next=${p}` };
+}
+function cmdPort(start) {
+  const { line } = pickPort(start);
+  say(line);
+  return line.startsWith('PORT ') ? 0 : 1;
 }
 
 // The repo this checkout belongs to, the same in every worktree and clone: the origin URL as
@@ -622,10 +633,10 @@ function cmdProfile() {
   const text = read(pf);
   if (!text) { say(`NO_PROFILE file=${pf}`); return 1; }
   say(`PROFILE file=${pf}`);
-  write(1, text);
+  write(1, text.endsWith('\n') ? text : text + '\n');
   return 0;
 }
-function cmdGroup() {
+function groupLine() {
   const top = toplevel(process.cwd());
   const gd = git(top, 'rev-parse', '--path-format=absolute', '--git-dir');
   const cd = commonDir(top);
@@ -633,16 +644,17 @@ function cmdGroup() {
   if (git(top, 'config', '--get', 'remote.origin.url')) repo = repoKey().split('/').pop();
   else if (cd) repo = path.basename(path.dirname(cd));
   else repo = path.basename(top);
-  say(gd && !samePath(gd, cd) ? `GROUP label=${repo} · ${path.basename(top)}` : `GROUP label=${repo}`);
-  return 0;
+  return gd && !samePath(gd, cd) ? `GROUP label=${repo} · ${path.basename(top)}` : `GROUP label=${repo}`;
 }
+const cmdGroup = () => { say(groupLine()); return 0; };
 
 // ---------------------------------------------------------------- commands
 
-function cmdOwner(port) {
-  if (!bound(port)) { say('FREE'); return 0; }
+// { line, ok }: FREE, or BUSY with who holds the port; ok when it is free or this checkout serves it.
+function ownerLine(port) {
+  if (!bound(port)) return { line: 'FREE', ok: true };
   const pid = listenerPid(port);
-  if (!pid) { say(`BUSY pid=? cwd=? mine=? via=other state=${stateOwner(port)}`); return 1; }
+  if (!pid) return { line: `BUSY pid=? cwd=? mine=? via=other state=${stateOwner(port)}`, ok: false };
   const cwd = procs.cwd(pid);
   const here = toplevel(process.cwd());
   let mine = 'no';
@@ -650,8 +662,21 @@ function cmdOwner(port) {
   else if (orphan(cwd)) mine = 'orphan';
   else if (cwd && samePath(toplevel(cwd), here)) mine = 'yes';
   else if (cwd && commonDir(process.cwd()) && samePath(commonDir(cwd), commonDir(process.cwd()))) mine = 'worktree';
-  say(`BUSY pid=${pid} cwd=${cwd || '?'} mine=${mine} via=${owns(port, pid) ? 'dev-up' : 'other'} state=${stateOwner(port)}`);
-  return mine === 'yes' ? 0 : 1;
+  return { line: `BUSY pid=${pid} cwd=${cwd || '?'} mine=${mine} via=${owns(port, pid) ? 'dev-up' : 'other'} state=${stateOwner(port)}`, ok: mine === 'yes' };
+}
+function cmdOwner(port) {
+  const { line, ok } = ownerLine(port);
+  say(line);
+  return ok ? 0 : 1;
+}
+
+function cmdPlan(arg) {
+  const { port, line } = arg ? { port: arg, line: `PORT ${arg}` } : pickPort('');
+  say(line);
+  say(groupLine());
+  if (port) say(`OWNER ${ownerLine(port).line}`);
+  cmdProfile();
+  return 0;
 }
 
 function cmdPreflight(arg) {
@@ -731,7 +756,7 @@ function cmdServe(port, args) {
   if (!cmd) die(2, 'serve: missing the command after --');
   mkcache();
   const log = f(port, 'log');
-  if (bound(port)) { fs.appendFileSync(log, `dev-up serve: port ${port} is already bound; nothing started\n`); die(3, `port ${port} is already bound`); }
+  if (bound(port)) { fs.appendFileSync(log, `dev-up serve: port ${port} is already bound; nothing started\n`); die(3, `port ${port} is already bound, so nothing started: run owner ${port}`); }
   if (service.status(port) !== 'down') die(3, `unit ${unit(port)} is already running; stop ${port} first`);
   if (!isDir(dir)) { fs.appendFileSync(log, `dev-up serve: no such dir ${dir}\n`); die(2, `serve: no such dir ${dir}`); }
   dir = path.resolve(dir);
@@ -843,10 +868,13 @@ function cmdStop(port, force) {
   if (!bound(port) && service.status(port) === 'down') { say('STOPPED'); return 0; }
   const lp = listenerPid(port);
   const cwd = (lp && procs.cwd(lp)) || '';
+  // The service stop ends in SIGKILL on every backend; --force on Linux sends SIGTERM only.
+  let killed = true;
   if (service.status(port) !== 'down' && (!lp || owns(port, lp))) service.stop(port);
   else if (orphan(cwd) || force === '--force') {
     if (!lp) die(3, "cannot see the listener's pid (another user's process?)");
     procs.kill(lp);
+    killed = WIN;
   } else die(3, `port ${port} is held by pid ${lp || '?'}, which serve did not start; ask the user, then use --force`);
   for (let i = 0; i < 20; i++) {
     if (!bound(port) && service.status(port) === 'down') {
@@ -856,7 +884,9 @@ function cmdStop(port, force) {
     }
     sleep(500);
   }
-  say('STILL_BOUND (something respawns it or ignores SIGTERM; tell the user)');
+  say(killed
+    ? 'STILL_BOUND (SIGKILL was already sent, so something respawns it; tell the user and leave it)'
+    : `STILL_BOUND (pid ${lp} got SIGTERM only, no SIGKILL; it ignores SIGTERM or something respawns it; tell the user)`);
   return 1;
 }
 
@@ -969,6 +999,7 @@ async function cmdLogin(port, args) {
     let res = await post('127.0.0.1', port, p, headers, r.stdout);
     if (res.refused) res = await post('::1', port, p, headers, r.stdout);
     const code = res.code ? String(res.code) : '000';
+    if (code === '000') { say(`LOGIN_FAILED http=000 (no response, so the sign-in may or may not have run; read logs ${port} before you retry)`); return 1; }
     if (!/^2\d\d$/.test(code)) { say(`LOGIN_FAILED http=${code}`); return 1; }
     if (!res.cookies.length) { say(`NO_COOKIE http=${code}`); return 1; }
     fs.writeFileSync(base, JSON.stringify(res.cookies), { mode: 0o600 });
@@ -982,7 +1013,7 @@ async function cmdLogin(port, args) {
     }
     try { relay.kill(); } catch {}
     rm(base, `${base}.port`);
-    die(3, 'the cookie responder did not start');
+    die(3, 'the cookie responder did not start, but the POST already created a session on the server: running login again is safe (it creates another session)');
   } finally {
     rm(`${base}.cmd`, `${base}.port`);
   }
@@ -1034,7 +1065,7 @@ async function main([cmd = '', ...a]) {
       const n = a[1] || '40';
       if (!/^\d+$/.test(n)) die(2, 'logs PORT [N]: N must be a number');
       const lines = tailLines(f(a[0], 'log'), +n);
-      if (!lines) die(1, `no log for port ${a[0]}`);
+      if (!lines) die(1, `no log for port ${a[0]}: nothing was served there yet; start it with serve ${a[0]}`);
       for (const l of lines) say(l);
       return 0;
     }
@@ -1042,6 +1073,9 @@ async function main([cmd = '', ...a]) {
     case 'stop': return cmdStop(a[0], a[1]);
     case 'state': return cmdState(a[0], a[1], a.slice(2));
     case 'port': return cmdPort(a[0] || '');
+    case 'plan':
+      if (a[0] && !/^\d+$/.test(a[0])) die(2, `plan [PORT]: PORT must be a number, got '${a[0]}'`);
+      return cmdPlan(a[0] || '');
     case 'profile': return cmdProfile();
     case 'group': return cmdGroup();
     case 'login': return cmdLogin(a[0], a.slice(1));

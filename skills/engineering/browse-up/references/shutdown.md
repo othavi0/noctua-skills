@@ -8,8 +8,9 @@ as [`SKILL.md`](../SKILL.md) spells it, with the skill's base directory filled i
    - `via=dev-up` → `S stop PORT`. It sends SIGINT to every process of the service
      `dev-up-PORT`, then SIGKILL after 10 s. On Windows it ends the process tree at once.
    - `via=other` → the server was running before this skill. Leave it up unless the user names
-     it. Then `S stop PORT --force`. `STILL_BOUND` after `--force` means a supervisor respawns it
-     (a `turbo dev` in a terminal, a process manager): tell the user and leave it.
+     it. Then `S stop PORT --force`. `STILL_BOUND` says whether SIGKILL went out: after it, a
+     supervisor respawns the server (a `turbo dev` in a terminal, a process manager). Tell the
+     user and leave it.
 3. `TaskStop` the `watcher_task` when `watcher_alive=yes`. A run with no watcher skips this.
 4. Close the tabs: `tabs` with `action: "close"`, `group: "LABEL"`, the label `group` prints. It
    closes `dev-PORT`, the tabs subagents and prototypes left in the group, and their popups. A

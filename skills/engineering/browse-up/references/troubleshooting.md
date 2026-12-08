@@ -74,7 +74,7 @@ A 200, or a 307 to the login route, means the server is fine.
 - No tab has the id `dev-PORT` → the user took the tab back with the Browse toolbar button, closed
   it, or dismissed the browser's debugging bar. The bar releases every agent tab of every project
   in the same second (the relay logs `reason=released-by-user`). Open it again with
-  [`SKILL.md`](../SKILL.md) steps 3.1 to 3.3, login included.
+  [`SKILL.md`](../SKILL.md) step 3, login included.
 - `tabs` `close` fails with `Tab N is gone (the user dismissed the browser's debugging bar)` → the
   tab is already closed. Go on.
 - Every project's tabs sit in one browser group named `Agents` → the extension groups tabs with
@@ -87,7 +87,7 @@ A 200, or a 307 to the login route, means the server is fine.
   `serve PORT2 --dir <folder> -- 'npx --yes http-server -p PORT2'`, open it as `dev-PORT2` in the
   group, and `stop PORT2` when done.
 - `Another extension's popup (a password manager, maybe) is covering the page` → a browser popup
-  holds the tab, and calls on it fail until it goes. Log in by `fetch`, as
+  holds the tab, and calls on it fail until it goes. Log in with `login`, as
   [`login.md`](login.md) says, which raises no save-password popup. For any other popup, call
   `handoff("close the popup over the page")` once. Do not retry the tab in a loop.
 - `net::ERR_CONNECTION_REFUSED` on `page.goto` → the server is down. `owner PORT` and

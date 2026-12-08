@@ -194,7 +194,8 @@ const s = net.createServer().listen(+port, '127.0.0.1', () => {
   r = du(['state', P, 'set', 'tab_id=77']);
   check('state refuses the dev-up tab key: the tab id is always dev-PORT', `${r.both} exit=${r.code}`, "*unknown key 'tab_id'*exit=2");
   check('owner from another session says state=other', out(['owner', P], { env: { CLAUDE_CODE_SESSION_ID: 'session-b' } }), '*state=other');
-  check('serve refuses a bound port', `exit=${serve(P, '--', 'true').code}`, 'exit=3');
+  r = serve(P, '--', 'true');
+  check('serve refuses a bound port and points at owner', `${r.err} exit=${r.code}`, `*already bound, so nothing started: run owner ${P} exit=3`);
   check('state refuses a placeholder task id', `exit=${du(['state', P, 'set', 'watcher_task=PENDING']).code}`, 'exit=3');
 
   du(['state', P, 'exclude', 'type is invalid (expected']);
@@ -245,6 +246,13 @@ const s = net.createServer().listen(+port, '127.0.0.1', () => {
   serve(P2, '--', 'true');
   check('serve refuses and wait reports it', wait(P2).out.split('\n').join(' '), `DIED*port ${P2} is already bound*`);
   check('stop --force frees a foreign listener', out(['stop', P2, '--force']), 'STOPPED');
+  if (POSIX) {
+    const stubborn = spawnBg(process.execPath, [SRV, String(P2), 'ignore-term'], { cwd: T });
+    await until(async () => !(await free(P2)), 10000);
+    check('STILL_BOUND after --force says no SIGKILL went out', out(['stop', P2, '--force']), `STILL_BOUND (pid ${stubborn.pid} got SIGTERM only, no SIGKILL;*`);
+    stubborn.kill('SIGKILL');
+    await until(() => free(P2), 5000);
+  } else skip('STILL_BOUND after SIGTERM', 'Windows --force ends the tree at once');
 
   const liveDeleted = path.join(T, 'live (deleted)');
   fs.mkdirSync(liveDeleted);
@@ -457,6 +465,31 @@ const s = net.createServer().listen(+port, '127.0.0.1', () => {
   fs.writeFileSync(path.join(APP, '.secret'), 'hunter2');
   spawnBg(process.execPath, [FAKE, String(PA)]);
   await until(async () => !(await free(PA)), 10000);
+
+  // plan: steps 0 and 1 in one call, exit 0 in every normal case, the profile last.
+  r = du(['plan']);
+  check('plan names the port, the group, the owner and the profile, in that order',
+    `${r.out.split('\n').join('|')} exit=${r.code}`, `PORT ${P3}|GROUP label=app|OWNER FREE|PROFILE file=*.md|app_dir: . exit=0`);
+  r = du(['plan'], { cwd: fresh });
+  check('plan on a checkout with no port and no profile still exits 0 and leaves out OWNER',
+    `${r.out.split('\n').join('|')} exit=${r.code}`, 'NO_PORT|GROUP label=fresh|NO_PROFILE file=*.md exit=0');
+  r = du(['plan', String(PA)]);
+  check('plan PORT takes the argument and prints its owner line',
+    `${r.out.split('\n').slice(0, 3).join('|')} exit=${r.code}`, `PORT ${PA}|GROUP label=app|OWNER BUSY pid=* mine=* via=other state=* exit=0`);
+  fs.appendFileSync(lines(out(['profile']))[0].replace(/^PROFILE file=/, ''), `port: ${PA}\n`);
+  git(APP, 'worktree', 'add', '-q', path.join(T, 'wt-c'));
+  r = du(['plan'], { cwd: path.join(T, 'wt-c') });
+  check('plan in a new worktree counts up from the profile port and owns next=',
+    `${r.out.split('\n').join('|')} exit=${r.code}`, `NO_PORT next=${PA + 1}|GROUP label=app · wt-c|OWNER FREE|PROFILE file=*.md|app_dir: .|port: ${PA} exit=0`);
+  git(APP, 'worktree', 'remove', '--force', path.join(T, 'wt-c'));
+  check('plan refuses a port that is no number', `exit=${du(['plan', 'x']).code}`, 'exit=2');
+
+  // A listener that drops every connection: the sign-in got no answer.
+  const drop = spawnBg(process.execPath, ['-e', `require('net').createServer((s) => s.destroy()).listen(${P6}, '127.0.0.1')`]);
+  await until(async () => !(await free(P6)), 5000);
+  r = du(['login', String(P6), '/api/sign-in', '--', 'echo {}']);
+  check('LOGIN_FAILED http=000 says to read the log before a retry', `${r.out} exit=${r.code}`, `LOGIN_FAILED http=000 (no response*read logs ${P6} before you retry) exit=1`);
+  drop.kill('SIGKILL');
   const loginOut = [];
   const login = (args, env) => { const x = du(['login', String(PA), ...args], { env }); loginOut.push(x.both); return x; };
   const relayGet = (url) => new Promise((resolve) => {
@@ -508,13 +541,13 @@ const s = net.createServer().listen(+port, '127.0.0.1', () => {
 
   check('help prints the whole header', lines(out(['help'])).pop(), '# Exit codes: *');
   const usage = du(['bogus']);
-  const commands = ['owner', 'preflight', 'serve', 'wait', 'logs', 'watch', 'stop', 'state', 'port', 'profile', 'group', 'login', 'gc', 'unwatched'];
+  const commands = ['owner', 'preflight', 'serve', 'wait', 'logs', 'watch', 'stop', 'state', 'plan', 'port', 'profile', 'group', 'login', 'gc', 'unwatched'];
   check('an unknown command exits 2 and lists every command',
     `${commands.filter((c) => !new RegExp(`^#   ${c}\\b`, 'm').test(usage.out)).join(' ')} exit=${usage.code}`, ' exit=2');
   fs.writeFileSync(path.join(cache(), `${P}.log`), 'one\ntwo\nthree\n');
   check('logs prints the last N lines of the log', out(['logs', P, '2']).split('\n').join(' '), 'two three');
   r = du(['logs', '9']);
-  check('logs without a log is a negative verdict', `exit=${r.code}`, 'exit=1');
+  check('logs without a log is a negative verdict that points at serve', `${r.err} exit=${r.code}`, '*start it with serve 9 exit=1');
 }
 
 function cleanup() {

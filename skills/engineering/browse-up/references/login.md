@@ -1,28 +1,66 @@
 # Logging in
 
-Read this from [`SKILL.md`](../SKILL.md) step 3.3, or whenever `page.url()` lands on a login route.
-
-The profile's `login`, `session` and `users` lines, when `profile` printed them, name the endpoint,
-the session check and the password source. Follow the steps below with those values in place of
-the search for an endpoint and a password source.
+Read this from [`SKILL.md`](../SKILL.md) step 3, or whenever `page.url()` lands on a login route.
 
 Pick the branch by whose credentials they are.
 
 ## A test user of this local app
 
 Use this branch for a seeded or fixture user on `PORT.localhost`, when the user asks you to log in
-or the repo documents a test login. The password goes from its source to the page through a file,
-so it never appears in a tool call or its result.
+or the repo documents a test login. `login` posts the password from its source to the app and hands
+the session cookie to the tab, so the password never reaches a tool call, its result or the page.
 
-1. Get the file path: the `secretPath` the smoke script returned. Without one, `execute` on
-   `tab: "dev-PORT"`:
+1. Build the call from the profile's `login` line, with the user the request names in place of
+   the default one. A profile with the old pair `login: fetch POST PATH {username, password}` and
+   `users: FILE ...; default user U` means
+   `login: PATH -- jq -c --arg u U '{username:$u, password:.[$u]}' FILE`: write that line over
+   both in this run. Without a `login` line, find:
+   - the sign-in endpoint: the server log or the network panel names it (Better Auth:
+     `/api/auth/sign-in/username` or `/sign-in/email`);
+   - a command that prints the request body with the password from the project's own source: a
+     seed file, a fixture, or an env variable read through the project's runner. It runs from the
+     checkout root, and its output goes straight into the request.
+2. One shell call:
 
-   ```js
-   return files.path("browse-up-PORT.secret");
+   ```bash
+   node ${CLAUDE_SKILL_DIR}/scripts/dev-up.cjs login PORT /api/auth/sign-in/username -- '<command that prints the body>'
    ```
 
-2. Write the password to that path with one shell call. Use the project's own source for it: a seed
-   file, a fixture, or an env variable read through the project's runner.
+   Add `--type application/x-www-form-urlencoded` for a form body.
+   - `LOGIN http=N cookies=N open=URL` → open `URL` in the tab within 60 s. It serves one visit
+     and lands on the app root with the session cookie set. With no tab yet, step 3 of
+     [`SKILL.md`](../SKILL.md) opens the tab on it. Else one `execute` on `tab: "dev-PORT"`, with
+     the fetch path and the field from the profile's `session` line:
+
+     ```js
+     await page.goto("<open URL>", { timeout: 60000 });
+     const user = await page.evaluate(async () => {
+       const r = await fetch("/api/auth/get-session");
+       return r.ok ? (await r.json())?.user?.username ?? null : null;
+     });
+     return { url: page.url(), user };
+     ```
+
+     Past 60 s, or after a failed `goto`, run `login` again.
+   - `LOGIN_FAILED http=401` → fix the body once: the field names or the user. Never try a third
+     time: apps lock a user after a few failed sign-ins.
+   - `LOGIN_FAILED http=403` → the origin variable, as "The login does not hold" says.
+   - `LOGIN_FAILED` with a 5xx → `logs PORT`, and fix the error it shows.
+   - `NO_COOKIE`, or an app with no JSON endpoint (a server action, a plain form post) → fill the
+     form, below.
+   - Any other verdict names its next step.
+3. Report the user from the session endpoint, and read nothing else from it. With no session
+   endpoint, report the user name the page shows. A run once reported a login as `admin` while
+   the page showed `dev`.
+
+Log in as the user the request names. With none named, use the repo's documented default.
+
+### Filling the form
+
+The only use of the secret file. Take the selectors from a `snapshot()` first.
+
+1. Get its path with an `execute` on `tab: "dev-PORT"`: `return files.path("browse-up-PORT.secret");`
+2. Write the password there with one shell call, from the same source as above:
 
    ```bash
    (umask 077; <command that prints the password> > '<path from step 1>')
@@ -31,52 +69,22 @@ so it never appears in a tool call or its result.
    On Windows without Git Bash, in PowerShell:
    `<command that prints the password> | Set-Content -NoNewline -LiteralPath '<path from step 1>'`.
    Redirect the output. Do not print the value, and do not paste it into `code`.
-3. Log in with one `execute`. Use the app's sign-in endpoint when it has one: the server log or
-   the network panel names it (Better Auth: `/api/auth/sign-in/username` or `/sign-in/email`). A
-   `fetch` from the page sets the cookie and does not open the browser's save-password popup.
+3. One `execute`. It empties the file before it types, and returns nothing read from it:
 
    ```js
    const secret = (await files.read("browse-up-PORT.secret", "utf8")).trim();
    await files.write("browse-up-PORT.secret", "");
-   const status = await page.evaluate(async (password) => {
-     const r = await fetch("/api/auth/sign-in/username", {
-       method: "POST",
-       credentials: "include",
-       headers: { "content-type": "application/json" },
-       body: JSON.stringify({ username: "<user>", password }),
-     });
-     return r.status;
-   }, secret);
-   await page.goto("http://PORT.localhost:PORT");
-   const user = await page.evaluate(async () => {
-     const r = await fetch("/api/auth/get-session", { credentials: "include" });
-     return (await r.json())?.user?.username ?? null;
-   });
-   return { status, user, url: page.url(), title: await page.title() };
-   ```
-
-   The script empties the file before it sends. Return the status and the URL, and nothing read
-   from the file.
-
-   No JSON endpoint (a server action, a plain form post) → fill the form instead. Take the
-   selectors from a `snapshot()` first, and replace the `page.evaluate` and `page.goto` lines:
-
-   ```js
    await page.getByLabel("<user field>").fill("<user>");
    await page.getByLabel("<password field>").fill(secret);
    await page.getByRole("button", { name: "<submit>" }).click();
    await page.waitForURL((u) => !/login|auth|sign-in|entrar|acesso/.test(String(u)), { timeout: 15000 });
+   return { url: page.url(), title: await page.title() };
    ```
 
-   After a form submit, `waitForURL` times out, or the next call says that another extension's
-   popup covers the page → the browser asks whether to save the password, and it blocks Browse
-   until that popup closes. The login itself may have worked: `logs PORT` shows the sign-in
-   status. Ask the user to dismiss the popup, then read `page.url()`. Do not submit again.
-4. Confirm who is logged in and report it: the `user` the script returned from the app's session
-   endpoint, or the user name the page shows when the app has no such endpoint. A run once reported a login as `admin`
-   while the page showed `dev`.
-
-Log in as the user the request names. With none named, use the repo's documented default.
+   `waitForURL` times out, or the next call says that another extension's popup covers the page
+   → the browser asks whether to save the password, and it blocks Browse until that popup closes.
+   The login itself may have worked: `logs PORT` shows the sign-in status. Ask the user to
+   dismiss the popup, then read `page.url()`. Do not submit again.
 
 ## Any other account
 
@@ -95,8 +103,9 @@ read the page again: it has changed.
 
 - The tab logs out by itself, or shows another port's user → the app runs on plain `localhost`.
   Restart on `http://PORT.localhost:PORT`, as [`SKILL.md`](../SKILL.md) says.
-- Sign-in answers 403 `Invalid origin` → the auth origin variable still names another port. Apply
-  the `warn pinned port` prefix from step 2.2 and Restart.
+- `LOGIN_FAILED http=403`, or a form sign-in answers 403 `Invalid origin` → the auth origin
+  variable still names another port. Apply the `warn pinned port` prefix from step 2.2 and
+  Restart.
 - OAuth returns to the production domain → copy the `?code=...` from that URL onto
   `http://PORT.localhost:PORT/<callback route>?code=...` in the same tab. The code works once and
   expires in minutes.

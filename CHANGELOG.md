@@ -5,6 +5,16 @@ Sem versionamento por tag ainda, este arquivo acompanha o `main`.
 
 ## [Unreleased]
 
+- `browse-up`: o comando `plan [PORT]` junta porta, grupo, dono da porta e perfil
+  numa chamada que sai 0 em todo caso normal, e o `SKILL.md` carrega as
+  ferramentas do Browse na mesma mensagem. O login de usuário de teste passa a
+  ser o comando `login` (a senha vai do seed ao app sem passar pela página),
+  com a aba aberta direto na URL `open=` na partida a frio; o preenchimento de
+  formulário fica só para app sem cookie ou sem endpoint JSON. A linha `login:`
+  do perfil guarda o caminho e o comando do corpo (perfil antigo é convertido
+  na mesma rodada), e a linha nova `prepare:` prepara um worktree novo. As
+  mensagens de erro do script dizem o próximo passo e se a ação já aconteceu.
+
 - `browse-up` roda no Windows 10 e 11 nativo, além do Linux. O `dev-up.sh`
   da skill vira `scripts/dev-up.cjs`, um script Node 20+ sem dependência,
   com os mesmos comandos e as mesmas linhas de saída. A porta sai do `ss` no

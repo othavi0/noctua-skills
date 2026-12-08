@@ -17,8 +17,8 @@ allowed-tools:
   - Bash(node ${CLAUDE_SKILL_DIR}/scripts/dev-up.cjs state *)
   - Bash(node ${CLAUDE_SKILL_DIR}/scripts/dev-up.cjs port *)
   - Bash(node ${CLAUDE_SKILL_DIR}/scripts/dev-up.cjs port)
-  - Bash(node ${CLAUDE_SKILL_DIR}/scripts/dev-up.cjs profile)
-  - Bash(node ${CLAUDE_SKILL_DIR}/scripts/dev-up.cjs group)
+  - Bash(node ${CLAUDE_SKILL_DIR}/scripts/dev-up.cjs plan *)
+  - Bash(node ${CLAUDE_SKILL_DIR}/scripts/dev-up.cjs plan)
   - PowerShell(node ${CLAUDE_SKILL_DIR}/scripts/dev-up.cjs owner *)
   - PowerShell(node ${CLAUDE_SKILL_DIR}/scripts/dev-up.cjs preflight *)
   - PowerShell(node ${CLAUDE_SKILL_DIR}/scripts/dev-up.cjs wait *)
@@ -27,8 +27,8 @@ allowed-tools:
   - PowerShell(node ${CLAUDE_SKILL_DIR}/scripts/dev-up.cjs state *)
   - PowerShell(node ${CLAUDE_SKILL_DIR}/scripts/dev-up.cjs port *)
   - PowerShell(node ${CLAUDE_SKILL_DIR}/scripts/dev-up.cjs port)
-  - PowerShell(node ${CLAUDE_SKILL_DIR}/scripts/dev-up.cjs profile)
-  - PowerShell(node ${CLAUDE_SKILL_DIR}/scripts/dev-up.cjs group)
+  - PowerShell(node ${CLAUDE_SKILL_DIR}/scripts/dev-up.cjs plan *)
+  - PowerShell(node ${CLAUDE_SKILL_DIR}/scripts/dev-up.cjs plan)
 hooks:
   UserPromptSubmit:
     - hooks:
@@ -44,7 +44,7 @@ One dev server on one **port**, and one **tab** on that port. The port is the ke
   process on Windows.
 - The tab has the Browse id `dev-PORT`. Pass that id as `tab` to every `browse` call.
 - The tab sits in this checkout's tab group, `LABEL`: the repo name, plus ` · WORKTREE` in a
-  linked worktree. `group` prints it. Every tab this run opens passes it as `group`, so each
+  linked worktree. `plan` prints it. Every tab this run opens passes it as `group`, so each
   project gets its own group in the browser, and `list` and `close` by group touch only its tabs.
 - The app URL is `http://PORT.localhost:PORT`. Use that URL in the tab and in every origin variable.
   Cookies ignore the port, so two apps on plain `localhost` overwrite each other's login. Each
@@ -72,23 +72,25 @@ On Windows the script needs Node 20 or later and nothing else:
 Two things outlive the run, so the next one starts from them:
 
 - The **profile** holds what this repo needs: app directory, dev command, login. Every worktree of
-  the repo reads the same file. `profile` prints it.
-- Each checkout keeps its **port**. `port` prints the one this checkout used last, so a worktree
+  the repo reads the same file. `plan` prints it.
+- Each checkout keeps its **port**. `plan` prints the one this checkout used last, so a worktree
   returns to the host that holds its login cookie.
 
-## 0. Port and profile
+## 0. Plan
 
-Run `port`, `profile` and `group`. `NO_PORT` and `NO_PROFILE` exit 1 on a repo the skill has not
-seen yet: that is the normal first run, not a failure. `group` prints `GROUP label=LABEL`; keep
-`LABEL` for every `tabs` call.
+In one message, run `plan`, or `plan PORT` when an argument names the port, and load the browse
+tools with `ToolSearch "select:mcp__browse__execute,mcp__browse__tabs,mcp__browse__status"` unless
+`mcp__browse__execute` is already available. No `mcp__browse__*` tool comes back →
+[`references/troubleshooting.md`](references/troubleshooting.md). `plan` exits 0 and prints:
 
-- An argument names the port → use it.
 - `PORT n` → use `n` and say so in one line.
 - `NO_PORT next=n` → use `n`: the first port nothing listens on, counting up from the profile's
   `port`. The profile's `port` is where a new checkout starts counting, so it stays as it is
   when this checkout lands on another one.
-- `NO_PORT` alone → `port <the port in the manifest's dev script>`. Ask only when the script
+- `NO_PORT` alone → `plan <the port in the manifest's dev script>`. Ask only when the script
   names none.
+- `GROUP label=LABEL` → keep `LABEL` for every `tabs` call.
+- `OWNER ...` → step 1.
 - `PROFILE file=F` → the lines below it replace steps 2.1 and 2.3 and the discovery in
   [`references/login.md`](references/login.md). Replace `PORT` in them with the port. Its `dev`
   line already carries the prefix that a `warn pinned port` asks for.
@@ -97,13 +99,13 @@ seen yet: that is the normal first run, not a failure. `group` prints `GROUP lab
 ## Back in the middle of a run
 
 After a compaction, a restart or long subagent work, check before you touch the tab:
-`owner PORT`, `state PORT show`, and `tabs` with `action: "list"`, `group: "LABEL"`. Re-run only the
+`plan PORT`, `state PORT show`, and `tabs` with `action: "list"`, `group: "LABEL"`. Re-run only the
 step of each dead piece. An app session can expire while the run sits idle, so read `page.url()`
 before you take a screenshot.
 
 ## 1. Who holds the port
 
-`owner PORT` prints `FREE`, or `BUSY pid=N cwd=DIR mine=... via=... state=...`:
+The `OWNER` line says `FREE`, or `BUSY pid=N cwd=DIR mine=... via=... state=...`:
 
 - `FREE` → `state PORT init`, then step 2.
 - `mine=yes state=mine` → this session already set it up. Go to "Back in the middle of a run".
@@ -129,6 +131,8 @@ before you take a screenshot.
      The log then says that OAuth is off or the issuer is not loopback → the app accepts OAuth
      only on plain `localhost`. Tell the user in one line. Username and password login still
      works.
+   - A `run` or `todo` line about missing dependencies or `.env`, and a profile `prepare` line →
+     run `prepare` from the checkout root in place of those lines.
    - `warn served` → this directory already runs a dev server on another port, and Next 16 allows
      one per folder. Use that port: `state PORT rm`, say the real port in one line, and return to
      step 1 with it.
@@ -155,21 +159,16 @@ on another port included. A `pkill -f` by name kills this shell too.
 
 ## 3. Open the tab
 
-Load the deferred tools in one call:
+`OPEN` is the app URL. With a profile `login` line, first run `login` as
+[`references/login.md`](references/login.md) says, and `OPEN` is the `open=` URL it prints.
 
-```
-ToolSearch "select:mcp__browse__execute,mcp__browse__tabs,mcp__browse__status"
-```
-
-No `mcp__browse__*` tool comes back → [`references/troubleshooting.md`](references/troubleshooting.md).
-
-1. `tabs` with `action: "new"`, `id: "dev-PORT"`, `url: "http://PORT.localhost:PORT"`,
+1. `tabs` with `action: "new"`, `id: "dev-PORT"`, `url: OPEN`,
    `group: "LABEL"`, `keepOpen: true`. The call is safe to repeat: an existing `dev-PORT` comes
    back as it is, with `existed: true` and no navigation.
    - `existed: true` with no `group` or another one → the tab predates this label, and a tab keeps
      its first group. `tabs` `action: "close"`, `tab: "dev-PORT"`, then this step again.
-   - `existed: true` on a URL outside `http://PORT.localhost:PORT` → start the smoke below with
-     `await page.goto("http://PORT.localhost:PORT", { timeout: 60000 })`.
+   - `existed: true` → in the smoke below, replace `page.reload()` with
+     `await page.goto(OPEN, { timeout: 60000 })`.
    - The call says that no browser is connected → `status`, pass its `nextStep` to the user, wait.
 2. Smoke, one `execute` on `tab: "dev-PORT"`:
 
@@ -178,16 +177,19 @@ No `mcp__browse__*` tool comes back → [`references/troubleshooting.md`](refere
    await page.reload();
    const errors = (await pageConsole.read({ errorsOnly: true })).entries.map((e) => e.text);
    await pageConsole.stop();
-   const secretPath = files.path("browse-up-PORT.secret");
-   return { url: page.url(), title: await page.title(), errors, secretPath };
+   const user = await page.evaluate(async () => {
+     const r = await fetch("/api/auth/get-session");
+     return r.ok ? (await r.json())?.user?.username ?? null : null;
+   });
+   return { url: page.url(), title: await page.title(), errors, user };
    ```
 
-   `secretPath` is the file the login uses. It is a path and holds nothing yet.
+   Take the fetch path and the field from the profile's `session` line. Without one, leave
+   `user` out.
 
 3. The `url` ended on a login route (`/login`, `/auth`, `/sign-in`, `/entrar`, `/acesso`) →
    [`references/login.md`](references/login.md). Log in before you report anything about the page.
-   Any other `url` → a session from an earlier run is still valid. Read the user from the
-   profile's `session` line in the tab, and report that user.
+   Any other `url` → report `user`, or the user name the page shows.
 
 ## 4. Hand back
 
@@ -198,13 +200,15 @@ No `mcp__browse__*` tool comes back → [`references/troubleshooting.md`](refere
    app_dir: apps/web
    port: 3001
    dev: BETTER_AUTH_URL=http://PORT.localhost:PORT next dev --port PORT
-   login: fetch POST /api/auth/sign-in/username {username, password}
+   prepare: bun run setup:worktree
+   login: /api/auth/sign-in/username -- jq -c --arg u teste-admin '{username:$u, password:.[$u]}' .usuarios-teste.json
    session: GET /api/auth/get-session → user.username
-   users: .usuarios-teste.json, an object {user: password}; default user teste-admin
    notes: OAuth is off on PORT.localhost.
    ```
 
-   The profile names where a password lives and never holds one. A profile line that a run
+   `login` is the path and the body command of the `login` call, default user included.
+   `prepare` is the repo's own setup of a fresh worktree, when it has one. The profile names
+   where a password lives and never holds one. A profile line that a run
    proves wrong → fix that line in the same run.
 2. Report the port, the app URL, the log path from `serve`, the tab id `dev-PORT`, the logged-in
    user, and the smoke result: clean, or the errors it found. Called as a proof step inside other
@@ -241,6 +245,9 @@ got wrong:
   and nothing closes it. Any other page this run needs, a prototype on another port included,
   gets its own `tabs` `new` with an id (`dev-3013`) and `group: "LABEL"`, and `serve` for its
   server: Browse refuses `file:` URLs.
+- An `execute` that failed partway through a submit may have sent it. Read `page.url()` or a
+  `snapshot()` before you repeat it, never blind.
+- Return compact objects (a URL, a status, a few fields), never a page dump.
 - Put dependent steps in one `execute`, and wait on a condition between them: `page.waitForURL`,
   `page.waitForSelector`, `page.waitForLoadState`. A fixed sleep after a submit acts on the old
   page.
@@ -259,13 +266,14 @@ got wrong:
       .slice(0, 10)
       .map((e) => e.tagName + "." + e.className);
   });
-  const shot = await page.screenshot({ fullPage: true });
+  const shot = overflow.length ? await page.screenshot({ fullPage: true }) : null;
   await browse.emulate({ viewport: "reset" });
   await page.reload();
   return { overflow, shot };
   ```
 
-  The reset takes effect on the reload. A full-page capture draws `position: fixed` bars in the
+  Take the screenshot without overflow too when the user asked to see the page. The reset takes
+  effect on the reload. A full-page capture draws `position: fixed` bars in the
   middle of the image and leaves content that fades in on scroll faint: judge the layout by the
   measurement. A child of a container that scrolls sideways on purpose is not overflow. One viewport screenshot has passed a
   broken layout before.
@@ -277,8 +285,8 @@ got wrong:
 - A `handoff` holds its tab until the user finishes. Another `execute` on that tab waits up to 90
   s and fails: wait for the handoff, or work in another tab.
 - `tabs` or `execute` says that no tab has the id `dev-PORT` → the user closed it, or dismissed
-  the browser's debugging bar, which releases every agent tab of every project at once. Run steps
-  3.1 to 3.3 again: the app's session may have expired while the tab was gone.
+  the browser's debugging bar, which releases every agent tab of every project at once. Run step 3
+  again: the app's session may have expired while the tab was gone.
 
 ## Restart
 
