@@ -467,7 +467,6 @@ const s = net.createServer().listen(+port, '127.0.0.1', () => {
   spawnBg(process.execPath, [FAKE, String(PA)]);
   await until(async () => !(await free(PA)), 10000);
 
-  // plan: steps 0 and 1 in one call, exit 0 in every normal case, the profile last.
   r = du(['plan']);
   check('plan names the port, the group, the owner and the profile, in that order',
     `${r.out.split('\n').join('|')} exit=${r.code}`, `PORT ${P3}|GROUP label=app|OWNER FREE|PROFILE file=*.md|app_dir: . exit=0`);
@@ -485,7 +484,6 @@ const s = net.createServer().listen(+port, '127.0.0.1', () => {
   git(APP, 'worktree', 'remove', '--force', path.join(T, 'wt-c'));
   check('plan refuses a port that is no number', `exit=${du(['plan', 'x']).code}`, 'exit=2');
 
-  // A listener that drops every connection: the sign-in got no answer.
   const drop = spawnBg(process.execPath, ['-e', `require('net').createServer((s) => s.destroy()).listen(${P6}, '127.0.0.1')`]);
   await until(async () => !(await free(P6)), 5000);
   r = du(['login', String(P6), '/api/sign-in', '--', 'echo {}']);

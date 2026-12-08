@@ -248,7 +248,7 @@ function linuxProcs() {
   return {
     parent: (pid) => { const s = stat(pid); return s ? +s[1] : 0; },
     cwd: (pid) => { try { return fs.readlinkSync(`/proc/${pid}/cwd`); } catch { return null; } },
-    kill: (pid) => { for (const p of tree(pid)) try { process.kill(p, 'SIGTERM'); } catch {} },
+    kill: (pid) => { for (const p of tree(pid)) try { process.kill(p, 'SIGTERM'); } catch {} return 'SIGTERM'; },
   };
 }
 
@@ -279,7 +279,7 @@ function winProcs() {
       }
       return null;
     },
-    kill: (pid) => run('taskkill', ['/T', '/F', '/PID', String(pid)]),
+    kill: (pid) => { run('taskkill', ['/T', '/F', '/PID', String(pid)]); return 'SIGKILL'; },
   };
 }
 
@@ -593,8 +593,6 @@ function portRecord(port) {
   writeAtomic(path.join(CACHE, 'ports'), [...keep, [port, top]].map((r) => r.join('\t')).join('\n') + '\n');
 }
 
-// { port, line }: the port this checkout used last, else the first free one from START or the
-// profile's port: line, else none.
 function pickPort(start) {
   const top = toplevel(process.cwd());
   const mine = portLines().filter(([, d]) => samePath(d, top)).pop();
@@ -651,7 +649,6 @@ function cmdGroup() { say(groupLine()); return 0; }
 
 // ---------------------------------------------------------------- commands
 
-// { line, ok }: FREE, or BUSY with who holds the port; ok when it is free or this checkout serves it.
 function ownerLine(port) {
   if (!bound(port)) return { line: 'FREE', ok: true };
   const pid = listenerPid(port);
@@ -869,13 +866,11 @@ function cmdStop(port, force) {
   if (!bound(port) && service.status(port) === 'down') { say('STOPPED'); return 0; }
   const lp = listenerPid(port);
   const cwd = (lp && procs.cwd(lp)) || '';
-  // The service stop ends in SIGKILL on every backend; --force on Linux sends SIGTERM only.
-  let killed = true;
+  let sent = 'SIGKILL';
   if (service.status(port) !== 'down' && (!lp || owns(port, lp))) service.stop(port);
   else if (orphan(cwd) || force === '--force') {
     if (!lp) die(3, "cannot see the listener's pid (another user's process?)");
-    procs.kill(lp);
-    killed = WIN;
+    sent = procs.kill(lp);
   } else die(3, `port ${port} is held by pid ${lp || '?'}, which serve did not start; ask the user, then use --force`);
   for (let i = 0; i < 20; i++) {
     if (!bound(port) && service.status(port) === 'down') {
@@ -885,7 +880,7 @@ function cmdStop(port, force) {
     }
     sleep(500);
   }
-  say(killed
+  say(sent === 'SIGKILL'
     ? 'STILL_BOUND (SIGKILL was already sent, so something respawns it; tell the user and leave it)'
     : `STILL_BOUND (pid ${lp} got SIGTERM only, no SIGKILL; it ignores SIGTERM or something respawns it; tell the user)`);
   return 1;
