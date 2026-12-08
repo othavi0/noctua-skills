@@ -20,6 +20,8 @@ this way.
   several refs, or click, type and press. A batch does not pass one action's output to the next,
   so a step that needs a ref you have not seen yet goes in its own call. A batch skips the
   permission prompt only when every action in it is read-only, and `navigate` is not.
+- A `browser_batch` that failed partway through a submit may have sent it. Read the page
+  (`tabs_context_mcp`, `read_page`) before you repeat any step of it; never resend blind.
 - For a breakpoint, call `resize_window` and then check `window.innerWidth` and `innerHeight` with
   `javascript_tool`. On Hyprland a request for 390px left the window at 2106px while the tool
   reported success. When the resize does not stick, measure the width with a same-origin iframe of

@@ -53,7 +53,7 @@ check "init keeps this session's state" "$("$DU" state $P init | head -1)" "kept
 check "init kept the fields" "$("$DU" state $P get watcher_task),$("$DU" state $P get tab_id)" "b123,77"
 check "state refuses an unknown key" "$("$DU" state $P set mode=headed 2>&1; echo "exit=$?")" "*unknown key 'mode'*exit=2"
 check "owner from another session says state=other" "$(CLAUDE_CODE_SESSION_ID=session-b "$DU" owner $P)" "*state=other"
-check "serve refuses a bound port" "$("$DU" serve $P -- true 2>&1; echo "exit=$?")" "*exit=3"
+check "serve refuses a bound port and names owner" "$("$DU" serve $P -- true 2>&1; echo "exit=$?")" "*already bound; nothing started: run owner $P*exit=3"
 check "state refuses a placeholder task id" "$("$DU" state $P set watcher_task=PENDING 2>&1; echo "exit=$?")" "*exit=3"
 
 "$DU" state $P exclude 'type is invalid (expected' >/dev/null
@@ -240,6 +240,12 @@ check "gc removes a port that is down and old" "$out" "*REMOVED port=1*"
 check "gc keeps a recent port" "$(ls "$DEV_UP_CACHE/2.log" "$DEV_UP_CACHE/1.log" 2>/dev/null | wc -l)" "1"
 check "gc keeps the profile and the ports file" "$("$DU" profile | head -1) $("$DU" port)" "PROFILE * PORT $P3"
 check "port START names the first free port for a new checkout" "$(mkdir -p "$T/fresh" && cd "$T/fresh" && "$DU" port $P3; echo "exit=$?")" "NO_PORT next=$P3*exit=1"
+check "plan prints the remembered port, the group, its owner and the profile last" "$("$DU" plan | tr '\n' ' '; echo "exit=$?")" "PORT $P3 GROUP label=app OWNER FREE PROFILE file=*.md app_dir: . exit=0"
+check "plan with no port and no profile omits OWNER" "$(cd "$T/fresh" && "$DU" plan | tr '\n' ' '; echo "exit=$?")" "NO_PORT GROUP label=fresh NO_PROFILE file=*exit=0"
+printf 'port: %s\n' $P3 >"$(cd "$T/fresh" && "$DU" profile | sed 's/^NO_PROFILE file=//')"
+check "plan names next= from the profile's port and its owner" "$(cd "$T/fresh" && "$DU" plan | tr '\n' ' ')" "NO_PORT next=$P3 GROUP label=fresh OWNER FREE PROFILE file=* port: $P3 "
+check "plan rejects a port that is not a number" "$("$DU" plan x 2>&1; echo "exit=$?")" "*PORT must be a number*exit=2"
+check "no log names serve as the next step" "$("$DU" logs 1 2>&1; echo "exit=$?")" "*no log for port 1*serve 1*exit=1"
 "$DU" state $P3 rm
 # login: a fake app answers a sign-in POST with two cookies, one HttpOnly, when the password,
 # the content type and the Origin are right, and 401 otherwise.
@@ -256,6 +262,10 @@ class H(http.server.BaseHTTPRequestHandler):
         else:
             ok = self.headers.get("content-type") == "application/json" and json.loads(body or b"{}").get("password") == "hunter2"
         ok = ok and self.headers.get("origin") == "http://%d.localhost:%d" % (port, port)
+        if self.path == "/banned":
+            out = b'{"code":"BANNED_USER","message":"tok-s3cr3t"}'
+            self.send_response(403); self.send_header("Content-Length", str(len(out))); self.end_headers(); self.wfile.write(out)
+            return
         self.send_response(200 if ok else 401)
         if ok and self.path != "/nocookie":
             self.send_header("Set-Cookie", "session_token=tok-s3cr3t; Path=/; HttpOnly; SameSite=Lax")
@@ -267,6 +277,7 @@ http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
 PY
 FAKE=$!
 for _ in $(seq 20); do ss -ltnH "sport = :$PA" | grep -q . && break; sleep 0.25; done
+check "plan PORT takes the argument and prints its owner" "$("$DU" plan $PA | tr '\n' ' '; echo "exit=$?")" "PORT $PA GROUP label=app OWNER BUSY pid=$FAKE * PROFILE file=*exit=0"
 # shellcheck disable=SC2016 # the login command's shell reads the secret, not this one
 JSON='printf "{\"username\":\"u\",\"password\":\"%s\"}" "$(cat .secret)"'
 out=$("$DU" login $PA /api/sign-in -- "$JSON" 2>&1); rc=$?
@@ -283,6 +294,9 @@ check "a second GET finds nothing listening" "$(curl -s --noproxy '*' --max-time
 out=$("$DU" login $PA /api/sign-in -- 'printf "{\"password\":\"wrong\"}"' 2>&1); rc=$?
 printf '%s\n' "$out" >>"$T/login-out"
 check "a 401 gives LOGIN_FAILED and exit 1" "$out exit=$rc" "LOGIN_FAILED http=401 exit=1"
+out=$("$DU" login $PA /banned -- "$JSON" 2>&1); rc=$?
+printf '%s\n' "$out" >>"$T/login-out"
+check "a 403 with a JSON code names it and nothing else of the body" "$out exit=$rc" "LOGIN_FAILED http=403 code=BANNED_USER exit=1"
 check "a failed login leaves no file with the headers" "$(ls "$DEV_UP_CACHE" | grep -c login)" "0"
 out=$("$DU" login $PA /nocookie -- "$JSON" 2>&1); rc=$?
 printf '%s\n' "$out" >>"$T/login-out"
@@ -294,6 +308,11 @@ check "--type sets the content type of the post" "$out exit=$rc" "LOGIN http=200
 curl -s --noproxy '*' --max-time 5 -o /dev/null "${out##*open=}"
 check "a failing command posts nothing: CMD_FAILED" "$("$DU" login $PA /api/sign-in -- 'exit 4' 2>&1; echo "exit=$?")" "CMD_FAILED exit=4*exit=1"
 check "login on a port nothing listens on is a negative verdict" "$("$DU" login $PF /api/sign-in -- "$JSON" 2>&1; echo "exit=$?")" "FREE*exit=1"
+python3 -c 'import socket, sys
+s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(("127.0.0.1", int(sys.argv[1]))); s.listen()
+c, _ = s.accept(); c.close()' $PF &
+for _ in $(seq 20); do ss -ltnH "sport = :$PF" | grep -q . && break; sleep 0.25; done
+check "a POST with no answer says LOGIN_FAILED http=000 and to read logs first" "$("$DU" login $PF /api/sign-in -- "$JSON" 2>&1; echo "exit=$?")" "LOGIN_FAILED http=000 (*logs $PF*exit=1"
 mkdir -p "$T/nopy"; printf '#!/bin/sh\nexit 1\n' >"$T/nopy/python3"; chmod +x "$T/nopy/python3"
 if command -v node >/dev/null; then
   out=$(PATH="$T/nopy:$PATH" "$DU" login $PA /api/sign-in -- "$JSON" 2>&1); rc=$?
@@ -301,6 +320,7 @@ if command -v node >/dev/null; then
   check "without a working python3 the responder runs on node" "$out exit=$rc" "LOGIN http=200 cookies=2 open=* exit=0"
   relay=$(curl -s --noproxy '*' --max-time 5 -D - -o /dev/null "${out##*open=}" | tr -d '\r')
   check "and hands over the same cookies and Location" "$(printf '%s\n' "$relay" | grep -ciE '^(set-cookie: session_(token|data)=|location: http://'"$PA"'\.localhost:'"$PA"'/$)')" "3"
+  check "node names the code of a JSON error too" "$(PATH="$T/nopy:$PATH" "$DU" login $PA /banned -- "$JSON" 2>&1)" "LOGIN_FAILED http=403 code=BANNED_USER"
   check "node leaves no file with the headers either" "$(ls "$DEV_UP_CACHE" | grep -c login)" "0"
 else
   echo "skip login on node (no node)"
@@ -326,12 +346,6 @@ kill "$FAKE"; FAKE=""
 
 check "help prints the whole header" "$("$DU" help | tail -1)" "# Exit codes: *"
 check "an unknown command lists every command" "$("$DU" bogus | grep -c 'unwatched')" "1"
-TWIN="$HERE/../browse-up/scripts/dev-up.sh"
-if [ -f "$TWIN" ]; then
-  check "the script is byte for byte the one browse-up ships" "$(cmp "$DU" "$TWIN" 2>&1 && echo same)" "same"
-else
-  echo "skip twin script (no $TWIN)"
-fi
 
 if command -v docker >/dev/null && docker image inspect bash:3.2 >/dev/null 2>&1; then
   out=$(docker run --rm -v "$HERE:/dev-up:ro" -e CLAUDE_CODE_SESSION_ID=s bash:3.2 bash -c \

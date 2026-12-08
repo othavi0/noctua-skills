@@ -22,6 +22,9 @@ answering.
   workspace packages. Delete the symlink and install.
 - `ModuleNotFoundError` in a Python app with a `.venv`: the launch ran the `python` that a version
   manager put on `PATH`. Launch through `serve`, which puts `.venv/bin` first.
+- A framework config error (`next.config` and the like) or `BOUND_NO_HTTP` right after a pull, with
+  `preflight` at `ok`: `node_modules` lags the lockfile. `state PORT pause`, install from the
+  lockfile, `resume`, and relaunch.
 - "Another server is already running" on a `FREE` port: some dev servers, recent Next among them,
   allow one instance per directory on any port. Offer to reuse that instance or stop it after the
   user confirms.

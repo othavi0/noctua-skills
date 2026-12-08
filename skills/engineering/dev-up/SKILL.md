@@ -10,6 +10,7 @@ description: >-
 # Drop them before uploading this folder to claude.ai or the Skills API.
 argument-hint: "[port]"
 allowed-tools:
+  - Bash(bash ${CLAUDE_SKILL_DIR}/scripts/dev-up.sh plan*)
   - Bash(bash ${CLAUDE_SKILL_DIR}/scripts/dev-up.sh owner *)
   - Bash(bash ${CLAUDE_SKILL_DIR}/scripts/dev-up.sh preflight *)
   - Bash(bash ${CLAUDE_SKILL_DIR}/scripts/dev-up.sh wait *)
@@ -33,21 +34,17 @@ skill's hook reads for errors. The port is the key: the server binds it, the tab
 `bash ${CLAUDE_SKILL_DIR}/scripts/dev-up.sh owner 3000`: type the whole path at the start of every
 call, so `allowed-tools` matches, and never assign it to a shell variable. Every command prints its
 verdict on the first line (`FREE`, `READY`, `DIED`, ...). Write the state only through its `state`
-command.
-
-`PORT` below is the literal port number.
+command. `PORT` below is the literal port number.
 
 ## Invocation
 
-- `/dev-up PORT`: steps 1, 2, 4 and 5.
+- `/dev-up PORT`: steps 0, 1, 2, 4 and 5.
 - The request says headless or agent-browser, or you are an agent testing with no user at the tab:
-  steps 1 and 2, then [Headless](#headless). No tab.
+  steps 0, 1 and 2, then [Headless](#headless). No tab.
 - The argument is a URL: open a tab on it (steps 4.1 to 4.2.4 with that URL). No server or state.
-- No argument: a `.state` of this checkout with a live port → use that port and say so in one line.
-  No `dev` script in the folder → say there is nothing to run. Otherwise ask for the port.
+- No argument: step 0 picks the port. No `dev` script in the folder → say there is nothing to run.
 - Called in the middle of other work, to check that work, with no request to see the result: run
-  the steps, then shut down what this run started as [Shutting down](#shutting-down) says. The
-  handback becomes one line in that task's report.
+  the steps, then [Shutting down](#shutting-down). The handback is one line in that task's report.
 
 ## Gotchas
 
@@ -56,7 +53,6 @@ command.
   other sessions' servers down with it.
 - `S="bash ..."; $S owner 3000`, or the path inside an `eval` string, misses `allowed-tools`, and a
   session isolated in a worktree refuses it as "a command whose name is computed at runtime".
-  Paste the whole path on every call.
 - In a session isolated in a worktree, run the script from that worktree. A `cd` to the main
   checkout is refused with "Run the plain command from <worktree>".
 - Cookies ignore the port: every server on `localhost` shares one cookie jar. Two apps that use
@@ -69,38 +65,47 @@ command.
   `Invalid origin`. Prefix the dev command with every variable the `warn` lines name, pointed at
   the app URL: `BETTER_AUTH_URL=http://PORT.localhost:PORT next dev -p PORT`.
 
+## 0. Plan
+
+`plan`, or `plan PORT` when the user named the port, prints in one call what the run starts from.
+The profile is one file per repo in `~/.cache/dev-up/profiles/`, shared by its worktrees and clones.
+
+- `PORT n` → use `n`; say it in one line when the user named none. `NO_PORT next=n` → use `n`.
+  `NO_PORT` → the port the manifest's `dev` script names, else ask. `OWNER` is step 1's answer.
+- `PROFILE file=F` → its lines, with `PORT` filled in, replace the discovery in steps 2 and 4.2.3;
+  read no app code for them. `NO_PROFILE file=F` → discover, then write `F` in step 5.
+
 ## 1. Who holds the port
 
-`owner PORT` prints `FREE`, or `BUSY pid=N cwd=DIR mine=... via=... state=...`:
+`owner PORT`, or step 0's `OWNER` line, prints `FREE`, or `BUSY pid=N cwd=DIR mine=... via=... state=...`:
 
 - `FREE` → `state PORT init`, from any folder of the checkout you will serve, then step 2.
 - `mine=yes state=mine` → this session already set it up. `state PORT show` says which piece is
   dead: re-run only that step (4 for the tab).
 - `mine=yes`, any other state → this checkout serves it. `state PORT init`, skip step 2. With
   `via=other` the server writes no log here, and the hook only reports it going down.
-- `mine=worktree`, whatever `state=` says → another worktree of this repo serves other code. Leave it up, with no question:
-  run step 1 again on the next port up until `owner` prints `FREE`, serve this checkout there, and
-  tell the user the real port in one line.
 - `mine=orphan` → the server's working directory was deleted, so it serves a removed worktree.
   `stop PORT` without asking; it prints `STOPPED orphan pid=N cwd=DIR`. Tell the user that PID and
   cwd in one line, then `state PORT init` and step 2.
-- `mine=no` or `mine=?` → a foreign process. Leave it as it is, with no question: run step 1 again
-  on the next port up until `owner` prints `FREE`, serve this checkout there, and tell the user in
-  one line which process (pid, cwd) holds the port they asked for.
+- `mine=worktree` (another worktree of this repo, whatever `state=` says), `mine=no` or `mine=?` (a
+  foreign process) → leave it up, with no question: run step 1 again on the next port up until
+  `owner` prints `FREE`, serve this checkout there, and tell the user the real port in one line,
+  with the pid and cwd of a foreign process.
 
 ## 2. Start the server
 
-1. `preflight`, with no port, in the app's directory. Run every `run` line it prints; a `todo` line needs a
-   decision. A `warn pinned port` line means an auth callback or CORS origin is pinned to an address. Even when
-   it names this same port, the host differs (`PORT.localhost`, not `localhost`):
-   keep the user's port and prefix the dev command as in [Gotchas](#gotchas). A `warn served` line means this directory already
-   runs a dev server on another port, and Next 16 starts one `next dev` per folder: use the server
-   that runs, with no question. `state PORT rm`, say the real port in one line, and go back to
-   step 1 with it.
-2. Find the dev command in the manifest. In a monorepo (`workspaces`, `turbo.json`,
-   `pnpm-workspace.yaml`, `nx.json`) the root `dev` starts every app: list the workspaces with a
-   `dev` script, ask with `AskUserQuestion` when there is more than one, and launch from that app's
-   directory.
+1. `preflight`, with no port, in the app's directory. Run every `run` line it prints, or the
+   profile's `prepare` line instead when they are about dependencies or `.env`; a `todo` line needs
+   a decision. A `warn pinned port` line means an auth callback or CORS origin is pinned to an
+   address. Even when it names this same port, the host differs (`PORT.localhost`, not
+   `localhost`): keep the user's port and prefix the dev command as in [Gotchas](#gotchas). A `warn
+   served` line means this directory already runs a dev server on another port, and Next 16 starts
+   one `next dev` per folder: use the server that runs, with no question. `state PORT rm`, say the
+   real port in one line, and go back to step 1 with it.
+2. Take the app directory and dev command from the profile's `app_dir` and `dev`, else find the
+   dev command in the manifest. In a monorepo (`workspaces`, `turbo.json`, `pnpm-workspace.yaml`,
+   `nx.json`) the root `dev` starts every app: list the workspaces with a `dev` script, ask with
+   `AskUserQuestion` when there is more than one, and launch from that app's directory.
 3. Pin the port with the framework's flag (`--port`, `-p`; add Vite's `--strictPort`) or the app's
    `PORT` env var. When the `dev` script already hardcodes a port, run the script's command itself
    with the number swapped and the env prefix kept: `TZ=UTC next dev -p 3001` becomes
@@ -153,14 +158,13 @@ Load the browser tools in one call:
 ToolSearch "select:mcp__claude-in-chrome__list_connected_browsers,mcp__claude-in-chrome__select_browser,mcp__claude-in-chrome__tabs_context_mcp,mcp__claude-in-chrome__tabs_create_mcp,mcp__claude-in-chrome__navigate,mcp__claude-in-chrome__read_console_messages,mcp__claude-in-chrome__read_network_requests,mcp__claude-in-chrome__browser_batch,mcp__claude-in-chrome__javascript_tool,mcp__claude-in-chrome__tabs_close_mcp"
 ```
 
-No `mcp__claude-in-chrome__*` tool comes back → [`references/setup.md`](references/setup.md). With
-no local browser connected, ask the user to connect it and wait: never open the app with another
-browser tool in its place.
+No `mcp__claude-in-chrome__*` tool comes back, or `list_connected_browsers` errors →
+[`references/setup.md`](references/setup.md).
 
 1. Browser. `list_connected_browsers`, then keep only devices on this machine, since `localhost`
    resolves only here: `onThisComputer: true` when the field is present, else `isLocal: true`.
-   - None local → ask the user to open this machine's browser and click Connect in the extension,
-     then list again. The call errors → [`references/setup.md`](references/setup.md).
+   - None local → ask the user once to open this machine's browser and click Connect in the
+     extension, then wait: no second `list_connected_browsers`, no `pgrep`, no other browser tool.
    - One local → use it.
    - Several local → read `${XDG_CONFIG_HOME:-$HOME/.config}/dev-up/browser` before any question.
      It holds `deviceId=` and `name=` lines. Either one can change between sessions, so a device
@@ -170,14 +174,12 @@ browser tool in its place.
      `deviceId` from a fresh `list_connected_browsers`, since `switch_browser` returns none.
 2. Tab. Every call here waits for the previous one to return, on the same tab:
    1. `tabs_context_mcp` with `createIfEmpty: true`. Reuse a tab already at `PORT.localhost:PORT`, or
-      the empty `chrome://newtab` tab that call just created, else
-      `tabs_create_mcp`.
+      the empty `chrome://newtab` tab that call just created, else `tabs_create_mcp`.
    2. One `browser_batch`: `navigate` to `http://PORT.localhost:PORT`, `read_console_messages`,
       `read_network_requests`, `navigate` to the root again, the title call below,
-      `tabs_context_mcp`. The first
-      `navigate` takes a new tab off `chrome://newtab`, where the reads fail. The two reads start
-      the recording before the second `navigate` reloads the page, so never report them as a
-      smoke result. The last call gives the real URL, after any login redirect.
+      `tabs_context_mcp`. The first `navigate` takes a new tab off `chrome://newtab`, where the
+      reads fail. The two reads start the recording before the second `navigate` reloads the page,
+      so never report them as a smoke result. The last call gives the real URL, after any login redirect.
    3. The URL ended on a login route (`/login`, `/auth`, `/sign-in`, `/entrar`, `/acesso`,
       `/conta`) → log in, by whose account it is.
       - A seeded test user of this local app, when the request names one or the repo documents a
@@ -189,19 +191,20 @@ browser tool in its place.
         bash ${CLAUDE_SKILL_DIR}/scripts/dev-up.sh login PORT <sign-in path> -- "<command that prints the request body>"
         ```
 
-        The path is the app's sign-in endpoint, which the repo or the server log names (Better
-        Auth: `/api/auth/sign-in/username` or `/api/auth/sign-in/email`). The command builds the
-        body from the repo's test-user file, such as
-        `-- "jq -c --arg u USER '{username:\$u, password:.[\$u]}' .usuarios-teste.json"`; run `login`
-        from the folder that path is relative to. The app's login form names which endpoint it posts to. `LOGIN http=N cookies=N open=URL` → `navigate` the tab
+        Path and command come from the profile's `login` line, `USER` set to a user from `users`.
+        Without one, the path is where the app's login form posts (Better Auth:
+        `/api/auth/sign-in/username` or `/sign-in/email`), and the command prints the body from the
+        repo's test-user file as in step 5's example, run from the folder that file is relative to. `LOGIN http=N cookies=N open=URL` → `navigate` the tab
         to that URL within 60 s, with the title call; later than that, run `login` again. The URL is on another port of the same host: a
         one-shot responder that sets the session cookies and redirects to the app. Confirm the
-        user from the app's session endpoint (Better Auth: `/api/auth/get-session`) or the name the page
+        user from the app's session endpoint (the profile's `session`; Better Auth: `/api/auth/get-session`) or the name the page
         shows, and report that name. Read only the user name out of that endpoint: the rest of its
         answer is the session token.
         - `LOGIN_FAILED http=401` → wrong user or wrong body. Fix it once; apps lock a user after
           a few failures.
         - `LOGIN_FAILED http=403` → the origin variable names another port: [Gotchas](#gotchas).
+          A `code=` about something else (`BANNED_USER`) → the app blocks that user: report the
+          code and ask which user to use; leave the origin variable and the user alone.
         - `LOGIN_FAILED http=5xx` → `logs PORT`. The database is usually down, which `wait` does
           not see.
         - `NO_COOKIE`, or the app has no sign-in endpoint → ask the user to log in.
@@ -241,6 +244,19 @@ reload, from HMR or the browser, drops it until the next `navigate`.
 
 ## 5. Hand back
 
+With `NO_PROFILE` in step 0, write `F` once the run proved each line, paths from the checkout root,
+`PORT` for the port, no password; add `prepare: CMD` when the repo has a command that sets up a
+new worktree. A line a run proves wrong → fix it in the same run.
+
+```
+app_dir: apps/web
+port: 3001
+dev: BETTER_AUTH_URL=http://PORT.localhost:PORT next dev --port PORT
+login: /api/auth/sign-in/username -- jq -c --arg u USER '{username:$u, password:.[$u]}' .usuarios-teste.json
+session: GET /api/auth/get-session → user.username
+users: .usuarios-teste.json, an object {user: password}; default user teste-admin
+```
+
 `state PORT show` lists the tab id and whether the server is alive. Report the port, the log path,
 the logged-in user, the tab id, and the smoke result: clean, the boot errors it
 found, or `hidden`, which means screenshots and clicks stall until the user brings the tab forward.
@@ -258,8 +274,7 @@ For new code, a new `.env`, or another worktree on the same port. Keep the port:
 4. Launch and wait as in step 2.4 and 2.5, with `--dir` pointing at the code to serve. `wait`
    answers `READY` only when the listener runs inside the unit `dev-up-PORT`.
 5. Re-arm a watcher only when one was armed and `state PORT show` says it is dead. Navigate the
-   tab to the root
-   again, with the title call.
+   tab to the root again, with the title call.
 
 ## After setup
 

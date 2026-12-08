@@ -5,6 +5,20 @@ Sem versionamento por tag ainda, este arquivo acompanha o `main`.
 
 ## [Unreleased]
 
+- `dev-up`: comando `plan [PORT]` no `dev-up.sh`, que imprime numa chamada a
+  porta, o grupo, o dono da porta e o perfil do repo; o SKILL.md começa por
+  ele e usa as linhas `app_dir`, `dev`, `login`, `session`, `users` e
+  `prepare` do perfil no lugar da descoberta, e grava o perfil no fim quando
+  não há. Sem navegador local, pede uma vez e espera; em Code Mode diz que não
+  roda e indica a `browse-up`. Depois de um `browser_batch` que falhou no
+  meio de um envio, lê a página antes de repetir. As mensagens de erro do
+  script dizem o próximo passo e se a ação já pode ter acontecido; um
+  `login` recusado com corpo JSON que traz `code` sai como
+  `LOGIN_FAILED http=N code=CODE` (usuário banido não vira ajuste de origem), e
+  a referência de problemas cobre `node_modules` atrás do lockfile depois de
+  um pull. Sai a comparação com o script da `browse-up`, que deixou de ser o
+  mesmo arquivo.
+
 - `browse-up`: o comando `plan [PORT]` junta porta, grupo, dono da porta e perfil
   numa chamada que sai 0 em todo caso normal, e o `SKILL.md` carrega as
   ferramentas do Browse na mesma mensagem. O login de usuário de teste passa a

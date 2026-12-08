@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
-# dev-up.sh: the mechanical half of the dev-up and browse-up skills. One dev server per port, one
-# log, one state file. Both skills ship this same file, byte for byte. It reads which skill it
-# serves from the folder above scripts/ (symlinks resolved), so each skill keeps its own cache and
-# state keys, and both run side by side.
+# dev-up.sh: the mechanical half of the dev-up skill. One dev server per port, one log, one state
+# file. It reads which skill it serves from the folder above scripts/ (symlinks resolved), so a copy
+# under another skill name keeps its own cache and state keys.
 #
 # Usage: dev-up.sh <command> [PORT] [args]
 #   owner PORT            FREE | BUSY pid=N cwd=DIR mine=yes|worktree|orphan|no|? via=dev-up|other
@@ -45,9 +44,14 @@
 #                         content-type T (default application/json) and the app URL as Origin.
 #                         A 2xx with Set-Cookie: LOGIN http=N cookies=N open=URL. Open URL in the
 #                         tab within 60 s: a one-shot responder on PORT.localhost sets the
-#                         cookies and redirects to the app root. Else LOGIN_FAILED http=N |
+#                         cookies and redirects to the app root. Else LOGIN_FAILED http=N, with
+#                         code=CODE when the answer is JSON with a string code field |
 #                         NO_COOKIE http=N | CMD_FAILED exit=N | FREE (nothing listens), exit 1.
 #                         Needs curl and python3 or node (exit 3)
+#   plan [PORT]           port, group, owner and profile in one call, always exit 0: the port line
+#                         (PORT n | NO_PORT next=n | NO_PORT; PORT is the argument when given), the
+#                         group line, OWNER and the owner line for that port (none after a bare
+#                         NO_PORT), then the profile lines, always last
 #   gc                    delete the files of ports that are down and untouched for 7 days
 #                         (DEV_UP_GC_DAYS): REMOVED port=N lines, then GC removed=N kept=N days=N
 #   unwatched             for the UserPromptSubmit hook: this session's dead servers, and the errors
@@ -244,7 +248,7 @@ cmd_serve() {
   have systemd-run || die 3 "serve needs a systemd user manager (systemd-run --user)"
   mkdir -p "$CACHE"
   local log; log=$(f "$port" log)
-  if bound "$port"; then say "dev-up serve: port $port is already bound; nothing started" >>"$log"; die 3 "port $port is already bound"; fi
+  if bound "$port"; then say "dev-up serve: port $port is already bound; nothing started" >>"$log"; die 3 "port $port is already bound; nothing started: run owner $port to see who holds it"; fi
   served "$port" && die 3 "unit $(unit "$port") is already running; stop $port first"
   cd "$dir" 2>/dev/null || { say "dev-up serve: no such dir $dir" >>"$log"; die 2 "serve: no such dir $dir"; }
   [ -f "$log" ] && mv "$log" "$log.1"
@@ -283,7 +287,7 @@ cmd_serve() {
   systemctl --user reset-failed "$(unit "$port")" 2>/dev/null
   systemd-run --user --quiet --collect --unit="$(unit "$port")" --working-directory="$PWD" \
     "${env[@]}" "${props[@]}" -- bash "$self" _run "$port" \
-    || die 3 "systemd-run could not start $(unit "$port")"
+    || die 3 "systemd-run could not start $(unit "$port"); it may be half-started: read logs $port, then stop $port before serving again"
   say "STARTED unit=$(unit "$port") log=$log"
 }
 
@@ -350,7 +354,7 @@ cmd_watch() {
 }
 
 cmd_stop() {
-  local port="$1" force="${2:-}" lp cwd="" p i
+  local port="$1" force="${2:-}" lp cwd="" p i kill=sent
   need_tool
   bound "$port" || served "$port" || { say STOPPED; return 0; }
   lp=$(listener_pid "$port")
@@ -361,7 +365,7 @@ cmd_stop() {
     rm -f "$(f "$port" stopping)"
   elif orphan "$cwd" || [ "$force" = --force ]; then
     [ -n "$lp" ] || die 3 "cannot see the listener's pid (another user's process?)"
-    for p in $(tree "$lp"); do kill -TERM "$p" 2>/dev/null; done
+    for p in $(tree "$lp"); do kill -TERM "$p" 2>/dev/null; done; kill=no
   else
     die 3 "port $port is held by pid ${lp:-?}, which serve did not start; ask the user, then use --force"
   fi
@@ -373,7 +377,9 @@ cmd_stop() {
     fi
     sleep 0.5
   done
-  say "STILL_BOUND (something respawns it or ignores SIGTERM; tell the user)"; return 1
+  if [ "$kill" = sent ]; then say "STILL_BOUND sigkill=sent (systemd sent SIGINT, then SIGKILL; something respawns it: tell the user)"
+  else say "STILL_BOUND sigkill=no (only SIGTERM was sent; it ignores SIGTERM or something respawns it: tell the user)"; fi
+  return 1
 }
 
 state_write() {
@@ -528,6 +534,18 @@ cmd_profile() {
   [ -s "$pf" ] || { say "NO_PROFILE file=$pf"; return 1; }
   say "PROFILE file=$pf"; cat "$pf"
 }
+cmd_plan() {
+  local line port=""
+  if [ -n "${1:-}" ]; then need_port "$1"; line="PORT $1"; port=$1
+  else line=$(cmd_port)
+    case "$line" in "PORT "*) port=${line#PORT } ;; "NO_PORT next="*) port=${line#NO_PORT next=} ;; esac
+  fi
+  say "$line"
+  cmd_group
+  [ -n "$port" ] && say "OWNER $(cmd_owner "$port")"
+  cmd_profile
+  return 0
+}
 cmd_group() {
   local top gd cd repo
   top=$(toplevel "$PWD"); gd=$(git -C "$top" rev-parse --path-format=absolute --git-dir 2>/dev/null)
@@ -578,6 +596,20 @@ relay_cmd() {
   else return 1; fi
 }
 
+json_code() {
+  local interpreter=$1 body_file=$2 c
+  if [ "$interpreter" = node ]; then
+    c=$(node -e 'try { const c = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).code; if (typeof c === "string") process.stdout.write(c) } catch (e) {}' "$body_file" 2>/dev/null)
+  else
+    c=$(python3 -I -c 'import json, sys
+try: c = json.load(open(sys.argv[1])).get("code")
+except Exception: c = None
+if isinstance(c, str): sys.stdout.write(c)' "$body_file" 2>/dev/null)
+  fi
+  c=$(printf '%s' "$c" | tr -cd 'A-Za-z0-9_-' | cut -c1-40)
+  [ -z "$c" ] || printf ' code=%s' "$c"
+}
+
 # Logs the tab in with no secret in an argument or in the output. CMD prints the sign-in body, curl
 # posts it from stdin and writes the response headers to a 0600 file, and the responder hands their
 # Set-Cookie lines to the browser. Cookies ignore the port, so a responder on PORT.localhost sets
@@ -603,11 +635,12 @@ cmd_login() {
   mkdir -p "$CACHE"
   hdr=$(mktemp "$CACHE/$port.login.XXXXXX") || die 3 "cannot write in $CACHE"
   # shellcheck disable=SC2064 # hdr is local: the trap takes its value now
-  trap "rm -f $(q "$hdr") $(q "$hdr.port")" EXIT
-  code=$(printf '%s' "$body" | curl -s --noproxy '*' --max-time 60 -o /dev/null -D "$hdr" -w '%{http_code}' \
+  trap "rm -f $(q "$hdr") $(q "$hdr.port") $(q "$hdr.body")" EXIT
+  code=$(printf '%s' "$body" | curl -s --noproxy '*' --max-time 60 -o "$hdr.body" -D "$hdr" -w '%{http_code}' \
     -H "content-type: $type" -H "Origin: $app" --data-binary @- "$app$path")
   n=$(grep -ci '^set-cookie:' "$hdr")
-  case "$code" in 2??) ;; *) say "LOGIN_FAILED http=${code:-000}"; return 1 ;; esac
+  case "$code" in 2??) ;; ''|000) say "LOGIN_FAILED http=000 (no answer, so the POST may have reached the app: read logs $port before you try again)"; return 1 ;;
+    *) say "LOGIN_FAILED http=$code$(json_code "$relay" "$hdr.body")"; return 1 ;; esac
   [ "$n" -gt 0 ] || { say "NO_COOKIE http=$code"; return 1; }
   if [ "$relay" = node ]; then set -- node -e "$RELAY_JS"; else set -- python3 -I -c "$RELAY_PY"; fi
   # Its own session, so the harness's cleanup of this call does not take it down.
@@ -620,7 +653,7 @@ cmd_login() {
   done
   case "$rp" in
     [0-9]*) say "LOGIN http=$code cookies=$n open=http://$port.localhost:$rp/" ;;
-    *) kill "$!" 2>/dev/null; die 3 "the cookie responder did not start" ;;
+    *) kill "$!" 2>/dev/null; die 3 "the cookie responder did not start; the POST already created a session, so running login again is safe (it makes another one)" ;;
   esac
 }
 
@@ -639,12 +672,13 @@ case "$cmd" in
   _exited) cmd_exited "$1" ;;
   wait) cmd_wait "$1" ;;
   logs) case "${2:-40}" in ''|*[!0-9]*) die 2 "logs PORT [N]: N must be a number" ;; esac
-        tail -n "${2:-40}" "$(f "$1" log)" 2>/dev/null || die 1 "no log for port $1" ;;
+        tail -n "${2:-40}" "$(f "$1" log)" 2>/dev/null || die 1 "no log for port $1; nothing was served there yet: start it with serve $1" ;;
   watch) cmd_watch "$1" ;;
   stop) cmd_stop "$1" "${2:-}" ;;
   state) cmd_state "$@" ;;
   port) cmd_port "${1:-}" ;;
   profile) cmd_profile ;;
+  plan) cmd_plan "${1:-}" ;;
   group) cmd_group ;;
   login) cmd_login "$@" ;;
   gc) cmd_gc ;;

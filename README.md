@@ -43,7 +43,8 @@ alone and leaves the browser to `agent-browser`. In a fresh git worktree it chec
 `node_modules` first, because a launch that dies on `esbuild: command not found`
 costs a full turn. Needs the
 [claude-in-chrome](https://code.claude.com/docs/en/chrome) browser connection,
-and walks through that one-time setup itself on first run.
+and walks through that one-time setup itself on first run. It does not run in a
+Claude Code session in Code Mode, which has no Claude in Chrome; use `browse-up` there.
 
 **[browse-up](./skills/engineering/browse-up/SKILL.md)** is `dev-up` rebuilt on
 [Browse](https://opencode.ai/product/browse), after I read every past `dev-up`
@@ -58,7 +59,7 @@ to type the test password, and I asked the agent to do it eight times. Now the
 script posts the password from the project's seed to the app and hands the
 session cookie to the tab, so the password reaches neither the conversation nor
 the page, and a real account or a 2FA prompt goes back to me
-with `handoff`. The skill and its references take 562 lines, against 467 in
+with `handoff`. The skill and its references take 562 lines, against 490 in
 `dev-up`, with the rules for driving the tab moved into `SKILL.md`. Needs the Browse extension
 and its MCP server (`browse install -a claude`). Runs on Linux and on Windows 10
 and 11, with Node 20 or later and no other dependency. On Linux the server runs
