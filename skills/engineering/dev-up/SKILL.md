@@ -34,9 +34,7 @@ skill's hook reads for errors. The port is the key: the server binds it, the tab
 `bash ${CLAUDE_SKILL_DIR}/scripts/dev-up.sh owner 3000`: type the whole path at the start of every
 call, so `allowed-tools` matches, and never assign it to a shell variable. Every command prints its
 verdict on the first line (`FREE`, `READY`, `DIED`, ...). Write the state only through its `state`
-command.
-
-`PORT` below is the literal port number.
+command. `PORT` below is the literal port number.
 
 ## Invocation
 
@@ -46,8 +44,7 @@ command.
 - The argument is a URL: open a tab on it (steps 4.1 to 4.2.4 with that URL). No server or state.
 - No argument: step 0 picks the port. No `dev` script in the folder → say there is nothing to run.
 - Called in the middle of other work, to check that work, with no request to see the result: run
-  the steps, then shut down what this run started as [Shutting down](#shutting-down) says. The
-  handback becomes one line in that task's report.
+  the steps, then [Shutting down](#shutting-down). The handback is one line in that task's report.
 
 ## Gotchas
 
@@ -56,7 +53,6 @@ command.
   other sessions' servers down with it.
 - `S="bash ..."; $S owner 3000`, or the path inside an `eval` string, misses `allowed-tools`, and a
   session isolated in a worktree refuses it as "a command whose name is computed at runtime".
-  Paste the whole path on every call.
 - In a session isolated in a worktree, run the script from that worktree. A `cd` to the main
   checkout is refused with "Run the plain command from <worktree>".
 - Cookies ignore the port: every server on `localhost` shares one cookie jar. Two apps that use
@@ -72,8 +68,7 @@ command.
 ## 0. Plan
 
 `plan`, or `plan PORT` when the user named the port, prints in one call what the run starts from.
-`NO_PORT` and `NO_PROFILE` mean a repo this skill has not seen yet. The profile, one file per repo in
-`~/.cache/dev-up/profiles/`, is shared by its worktrees and clones.
+The profile is one file per repo in `~/.cache/dev-up/profiles/`, shared by its worktrees and clones.
 
 - `PORT n` → use `n`; say it in one line when the user named none. `NO_PORT next=n` → use `n`.
   `NO_PORT` → the port the manifest's `dev` script names, else ask. `OWNER` is step 1's answer.
@@ -89,15 +84,13 @@ command.
   dead: re-run only that step (4 for the tab).
 - `mine=yes`, any other state → this checkout serves it. `state PORT init`, skip step 2. With
   `via=other` the server writes no log here, and the hook only reports it going down.
-- `mine=worktree`, whatever `state=` says → another worktree of this repo serves other code. Leave it up, with no question:
-  run step 1 again on the next port up until `owner` prints `FREE`, serve this checkout there, and
-  tell the user the real port in one line.
 - `mine=orphan` → the server's working directory was deleted, so it serves a removed worktree.
   `stop PORT` without asking; it prints `STOPPED orphan pid=N cwd=DIR`. Tell the user that PID and
   cwd in one line, then `state PORT init` and step 2.
-- `mine=no` or `mine=?` → a foreign process. Leave it as it is, with no question: run step 1 again
-  on the next port up until `owner` prints `FREE`, serve this checkout there, and tell the user in
-  one line which process (pid, cwd) holds the port they asked for.
+- `mine=worktree` (another worktree of this repo, whatever `state=` says), `mine=no` or `mine=?` (a
+  foreign process) → leave it up, with no question: run step 1 again on the next port up until
+  `owner` prints `FREE`, serve this checkout there, and tell the user the real port in one line,
+  with the pid and cwd of a foreign process.
 
 ## 2. Start the server
 
@@ -165,13 +158,13 @@ Load the browser tools in one call:
 ToolSearch "select:mcp__claude-in-chrome__list_connected_browsers,mcp__claude-in-chrome__select_browser,mcp__claude-in-chrome__tabs_context_mcp,mcp__claude-in-chrome__tabs_create_mcp,mcp__claude-in-chrome__navigate,mcp__claude-in-chrome__read_console_messages,mcp__claude-in-chrome__read_network_requests,mcp__claude-in-chrome__browser_batch,mcp__claude-in-chrome__javascript_tool,mcp__claude-in-chrome__tabs_close_mcp"
 ```
 
-No `mcp__claude-in-chrome__*` tool comes back → [`references/setup.md`](references/setup.md).
+No `mcp__claude-in-chrome__*` tool comes back, or `list_connected_browsers` errors →
+[`references/setup.md`](references/setup.md).
 
 1. Browser. `list_connected_browsers`, then keep only devices on this machine, since `localhost`
    resolves only here: `onThisComputer: true` when the field is present, else `isLocal: true`.
    - None local → ask the user once to open this machine's browser and click Connect in the
-     extension, then wait for the answer: no second `list_connected_browsers`, no `pgrep`, no
-     other browser tool. The call errors → [`references/setup.md`](references/setup.md).
+     extension, then wait: no second `list_connected_browsers`, no `pgrep`, no other browser tool.
    - One local → use it.
    - Several local → read `${XDG_CONFIG_HOME:-$HOME/.config}/dev-up/browser` before any question.
      It holds `deviceId=` and `name=` lines. Either one can change between sessions, so a device
@@ -181,14 +174,12 @@ No `mcp__claude-in-chrome__*` tool comes back → [`references/setup.md`](refere
      `deviceId` from a fresh `list_connected_browsers`, since `switch_browser` returns none.
 2. Tab. Every call here waits for the previous one to return, on the same tab:
    1. `tabs_context_mcp` with `createIfEmpty: true`. Reuse a tab already at `PORT.localhost:PORT`, or
-      the empty `chrome://newtab` tab that call just created, else
-      `tabs_create_mcp`.
+      the empty `chrome://newtab` tab that call just created, else `tabs_create_mcp`.
    2. One `browser_batch`: `navigate` to `http://PORT.localhost:PORT`, `read_console_messages`,
       `read_network_requests`, `navigate` to the root again, the title call below,
-      `tabs_context_mcp`. The first
-      `navigate` takes a new tab off `chrome://newtab`, where the reads fail. The two reads start
-      the recording before the second `navigate` reloads the page, so never report them as a
-      smoke result. The last call gives the real URL, after any login redirect.
+      `tabs_context_mcp`. The first `navigate` takes a new tab off `chrome://newtab`, where the
+      reads fail. The two reads start the recording before the second `navigate` reloads the page,
+      so never report them as a smoke result. The last call gives the real URL, after any login redirect.
    3. The URL ended on a login route (`/login`, `/auth`, `/sign-in`, `/entrar`, `/acesso`,
       `/conta`) → log in, by whose account it is.
       - A seeded test user of this local app, when the request names one or the repo documents a
@@ -212,6 +203,8 @@ No `mcp__claude-in-chrome__*` tool comes back → [`references/setup.md`](refere
         - `LOGIN_FAILED http=401` → wrong user or wrong body. Fix it once; apps lock a user after
           a few failures.
         - `LOGIN_FAILED http=403` → the origin variable names another port: [Gotchas](#gotchas).
+          A `code=` about something else (`BANNED_USER`) → the app blocks that user: report the
+          code and ask which user to use; leave the origin variable and the user alone.
         - `LOGIN_FAILED http=5xx` → `logs PORT`. The database is usually down, which `wait` does
           not see.
         - `NO_COOKIE`, or the app has no sign-in endpoint → ask the user to log in.
@@ -281,8 +274,7 @@ For new code, a new `.env`, or another worktree on the same port. Keep the port:
 4. Launch and wait as in step 2.4 and 2.5, with `--dir` pointing at the code to serve. `wait`
    answers `READY` only when the listener runs inside the unit `dev-up-PORT`.
 5. Re-arm a watcher only when one was armed and `state PORT show` says it is dead. Navigate the
-   tab to the root
-   again, with the title call.
+   tab to the root again, with the title call.
 
 ## After setup
 

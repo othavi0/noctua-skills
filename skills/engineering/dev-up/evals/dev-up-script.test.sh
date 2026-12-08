@@ -262,6 +262,10 @@ class H(http.server.BaseHTTPRequestHandler):
         else:
             ok = self.headers.get("content-type") == "application/json" and json.loads(body or b"{}").get("password") == "hunter2"
         ok = ok and self.headers.get("origin") == "http://%d.localhost:%d" % (port, port)
+        if self.path == "/banned":
+            out = b'{"code":"BANNED_USER","message":"tok-s3cr3t"}'
+            self.send_response(403); self.send_header("Content-Length", str(len(out))); self.end_headers(); self.wfile.write(out)
+            return
         self.send_response(200 if ok else 401)
         if ok and self.path != "/nocookie":
             self.send_header("Set-Cookie", "session_token=tok-s3cr3t; Path=/; HttpOnly; SameSite=Lax")
@@ -290,6 +294,9 @@ check "a second GET finds nothing listening" "$(curl -s --noproxy '*' --max-time
 out=$("$DU" login $PA /api/sign-in -- 'printf "{\"password\":\"wrong\"}"' 2>&1); rc=$?
 printf '%s\n' "$out" >>"$T/login-out"
 check "a 401 gives LOGIN_FAILED and exit 1" "$out exit=$rc" "LOGIN_FAILED http=401 exit=1"
+out=$("$DU" login $PA /banned -- "$JSON" 2>&1); rc=$?
+printf '%s\n' "$out" >>"$T/login-out"
+check "a 403 with a JSON code names it and nothing else of the body" "$out exit=$rc" "LOGIN_FAILED http=403 code=BANNED_USER exit=1"
 check "a failed login leaves no file with the headers" "$(ls "$DEV_UP_CACHE" | grep -c login)" "0"
 out=$("$DU" login $PA /nocookie -- "$JSON" 2>&1); rc=$?
 printf '%s\n' "$out" >>"$T/login-out"
@@ -313,6 +320,7 @@ if command -v node >/dev/null; then
   check "without a working python3 the responder runs on node" "$out exit=$rc" "LOGIN http=200 cookies=2 open=* exit=0"
   relay=$(curl -s --noproxy '*' --max-time 5 -D - -o /dev/null "${out##*open=}" | tr -d '\r')
   check "and hands over the same cookies and Location" "$(printf '%s\n' "$relay" | grep -ciE '^(set-cookie: session_(token|data)=|location: http://'"$PA"'\.localhost:'"$PA"'/$)')" "3"
+  check "node names the code of a JSON error too" "$(PATH="$T/nopy:$PATH" "$DU" login $PA /banned -- "$JSON" 2>&1)" "LOGIN_FAILED http=403 code=BANNED_USER"
   check "node leaves no file with the headers either" "$(ls "$DEV_UP_CACHE" | grep -c login)" "0"
 else
   echo "skip login on node (no node)"

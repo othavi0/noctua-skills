@@ -44,7 +44,8 @@
 #                         content-type T (default application/json) and the app URL as Origin.
 #                         A 2xx with Set-Cookie: LOGIN http=N cookies=N open=URL. Open URL in the
 #                         tab within 60 s: a one-shot responder on PORT.localhost sets the
-#                         cookies and redirects to the app root. Else LOGIN_FAILED http=N |
+#                         cookies and redirects to the app root. Else LOGIN_FAILED http=N, with
+#                         code=CODE when the answer is JSON with a string code field |
 #                         NO_COOKIE http=N | CMD_FAILED exit=N | FREE (nothing listens), exit 1.
 #                         Needs curl and python3 or node (exit 3)
 #   plan [PORT]           port, group, owner and profile in one call, always exit 0: the port line
@@ -595,6 +596,22 @@ relay_cmd() {
   else return 1; fi
 }
 
+# Prints " code=CODE" when file $2 holds JSON with a string "code" field, read with interpreter $1.
+# CODE keeps only [A-Za-z0-9_-], at most 40 characters: nothing else of the answer is printed.
+json_code() {
+  local c
+  if [ "$1" = node ]; then
+    c=$(node -e 'try { const c = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).code; if (typeof c === "string") process.stdout.write(c) } catch (e) {}' "$2" 2>/dev/null)
+  else
+    c=$(python3 -I -c 'import json, sys
+try: c = json.load(open(sys.argv[1])).get("code")
+except Exception: c = None
+if isinstance(c, str): sys.stdout.write(c)' "$2" 2>/dev/null)
+  fi
+  c=$(printf '%s' "$c" | tr -cd 'A-Za-z0-9_-' | cut -c1-40)
+  [ -z "$c" ] || printf ' code=%s' "$c"
+}
+
 # Logs the tab in with no secret in an argument or in the output. CMD prints the sign-in body, curl
 # posts it from stdin and writes the response headers to a 0600 file, and the responder hands their
 # Set-Cookie lines to the browser. Cookies ignore the port, so a responder on PORT.localhost sets
@@ -620,12 +637,12 @@ cmd_login() {
   mkdir -p "$CACHE"
   hdr=$(mktemp "$CACHE/$port.login.XXXXXX") || die 3 "cannot write in $CACHE"
   # shellcheck disable=SC2064 # hdr is local: the trap takes its value now
-  trap "rm -f $(q "$hdr") $(q "$hdr.port")" EXIT
-  code=$(printf '%s' "$body" | curl -s --noproxy '*' --max-time 60 -o /dev/null -D "$hdr" -w '%{http_code}' \
+  trap "rm -f $(q "$hdr") $(q "$hdr.port") $(q "$hdr.body")" EXIT
+  code=$(printf '%s' "$body" | curl -s --noproxy '*' --max-time 60 -o "$hdr.body" -D "$hdr" -w '%{http_code}' \
     -H "content-type: $type" -H "Origin: $app" --data-binary @- "$app$path")
   n=$(grep -ci '^set-cookie:' "$hdr")
   case "$code" in 2??) ;; ''|000) say "LOGIN_FAILED http=000 (no answer, so the POST may have reached the app: read logs $port before you try again)"; return 1 ;;
-    *) say "LOGIN_FAILED http=$code"; return 1 ;; esac
+    *) say "LOGIN_FAILED http=$code$(json_code "$relay" "$hdr.body")"; return 1 ;; esac
   [ "$n" -gt 0 ] || { say "NO_COOKIE http=$code"; return 1; }
   if [ "$relay" = node ]; then set -- node -e "$RELAY_JS"; else set -- python3 -I -c "$RELAY_PY"; fi
   # Its own session, so the harness's cleanup of this call does not take it down.

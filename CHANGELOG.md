@@ -12,8 +12,12 @@ Sem versionamento por tag ainda, este arquivo acompanha o `main`.
   não há. Sem navegador local, pede uma vez e espera; em Code Mode diz que não
   roda e indica a `browse-up`. Depois de um `browser_batch` que falhou no
   meio de um envio, lê a página antes de repetir. As mensagens de erro do
-  script dizem o próximo passo e se a ação já pode ter acontecido. Sai a
-  comparação com o script da `browse-up`, que deixou de ser o mesmo arquivo.
+  script dizem o próximo passo e se a ação já pode ter acontecido; um
+  `login` recusado com corpo JSON que traz `code` sai como
+  `LOGIN_FAILED http=N code=CODE` (usuário banido não vira ajuste de origem), e
+  a referência de problemas cobre `node_modules` atrás do lockfile depois de
+  um pull. Sai a comparação com o script da `browse-up`, que deixou de ser o
+  mesmo arquivo.
 
 - `browse-up` roda no Windows 10 e 11 nativo, além do Linux. O `dev-up.sh`
   da skill vira `scripts/dev-up.cjs`, um script Node 20+ sem dependência,
