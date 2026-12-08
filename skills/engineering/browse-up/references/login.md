@@ -45,6 +45,9 @@ the session cookie to the tab, so the password never reaches a tool call, its re
    - `LOGIN_FAILED http=401` → fix the body once: the field names or the user. Never try a third
      time: apps lock a user after a few failed sign-ins.
    - `LOGIN_FAILED http=403` → the origin variable, as "The login does not hold" says.
+   - `LOGIN_FAILED http=403 code=C` with a `C` about something other than the origin (such as
+     `BANNED_USER`) → the app blocks this user. Report `C` and ask which user to use. Leave the
+     origin variable alone, and do not reactivate the user.
    - `LOGIN_FAILED` with a 5xx → `logs PORT`, and fix the error it shows.
    - `NO_COOKIE`, or an app with no JSON endpoint (a server action, a plain form post) → fill the
      form, below.

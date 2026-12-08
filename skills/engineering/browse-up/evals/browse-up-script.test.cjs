@@ -135,6 +135,7 @@ http.createServer((q, r) => {
     else { let j = {}; try { j = JSON.parse(body || '{}'); } catch {} ok = q.headers['content-type'] === 'application/json' && j.password === 'hunter2'; }
     ok = ok && q.headers.origin === 'http://' + port + '.localhost:' + port && q.headers.host === port + '.localhost:' + port;
     const h = { 'Content-Type': 'application/json' };
+    if (q.url === '/banned') { r.writeHead(403, h); return r.end('{"code":"BANNED_USER","message":"tok-s3cr3t"}'); }
     if (ok && q.url !== '/nocookie') h['Set-Cookie'] = ['session_token=tok-s3cr3t; Path=/; HttpOnly; SameSite=Lax', 'session_data=dat-s3cr3t; Path=/; SameSite=Lax'];
     r.writeHead(ok ? 200 : 401, h);
     r.end('{"token":"tok-s3cr3t"}');
@@ -520,6 +521,8 @@ const s = net.createServer().listen(+port, '127.0.0.1', () => {
   r = login(['/api/sign-in', '--', node(BODY, 'wrong')]);
   check('a 401 gives LOGIN_FAILED and exit 1', `${r.both} exit=${r.code}`, 'LOGIN_FAILED http=401 exit=1');
   check('a failed login leaves no file with the headers', loginFiles(), '0');
+  r = login(['/banned', '--', json]);
+  check('a 403 with a JSON code prints the code and nothing else of the body', `${r.both} exit=${r.code}`, 'LOGIN_FAILED http=403 code=BANNED_USER exit=1');
   r = login(['/nocookie', '--', json]);
   check('a 2xx without a cookie gives NO_COOKIE and exit 1', `${r.both} exit=${r.code}`, 'NO_COOKIE http=200 exit=1');
   r = login(['/form', '--type', 'application/x-www-form-urlencoded', '--', node(BODY, 'form')]);

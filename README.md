@@ -58,7 +58,7 @@ to type the test password, and I asked the agent to do it eight times. Now the
 script posts the password from the project's seed to the app and hands the
 session cookie to the tab, so the password reaches neither the conversation nor
 the page, and a real account or a 2FA prompt goes back to me
-with `handoff`. The skill and its references take 464 lines, against 412 in
+with `handoff`. The skill and its references take 562 lines, against 467 in
 `dev-up`, with the rules for driving the tab moved into `SKILL.md`. Needs the Browse extension
 and its MCP server (`browse install -a claude`). Runs on Linux and on Windows 10
 and 11, with Node 20 or later and no other dependency. On Linux the server runs

@@ -55,7 +55,8 @@
 //                         content-type T (default application/json) and the app URL as Origin.
 //                         A 2xx with Set-Cookie: LOGIN http=N cookies=N open=URL. Open URL in the
 //                         tab within 60 s: a one-shot responder on PORT.localhost sets the
-//                         cookies and redirects to the app root. Else LOGIN_FAILED http=N |
+//                         cookies and redirects to the app root. Else LOGIN_FAILED http=N
+//                         [code=C, the app's JSON error code] |
 //                         NO_COOKIE http=N | CMD_FAILED exit=N | FREE (nothing listens), exit 1
 //   gc                    delete the files of ports that are down and untouched for 7 days
 //                         (DEV_UP_GC_DAYS): REMOVED port=N lines, then GC removed=N kept=N days=N
@@ -646,7 +647,7 @@ function groupLine() {
   else repo = path.basename(top);
   return gd && !samePath(gd, cd) ? `GROUP label=${repo} · ${path.basename(top)}` : `GROUP label=${repo}`;
 }
-const cmdGroup = () => { say(groupLine()); return 0; };
+function cmdGroup() { say(groupLine()); return 0; }
 
 // ---------------------------------------------------------------- commands
 
@@ -961,8 +962,9 @@ function post(host, port, p, headers, body) {
   return new Promise((resolve) => {
     const req = http.request({ host, port, path: p, method: 'POST', timeout: 60000,
       headers: { ...headers, 'Content-Length': body.length } }, (res) => {
-      res.resume();
-      resolve({ code: res.statusCode, cookies: res.headers['set-cookie'] || [] });
+      let text = '';
+      res.on('data', (c) => { if (text.length < 65536) text += c; });
+      res.on('end', () => resolve({ code: res.statusCode, cookies: res.headers['set-cookie'] || [], body: text }));
     });
     req.on('timeout', () => req.destroy());
     req.on('error', (e) => resolve({ code: 0, refused: e.code === 'ECONNREFUSED', cookies: [] }));
@@ -1000,7 +1002,12 @@ async function cmdLogin(port, args) {
     if (res.refused) res = await post('::1', port, p, headers, r.stdout);
     const code = res.code ? String(res.code) : '000';
     if (code === '000') { say(`LOGIN_FAILED http=000 (no response, so the sign-in may or may not have run; read logs ${port} before you retry)`); return 1; }
-    if (!/^2\d\d$/.test(code)) { say(`LOGIN_FAILED http=${code}`); return 1; }
+    if (!/^2\d\d$/.test(code)) {
+      let reason = '';
+      try { const j = JSON.parse(res.body); if (typeof j.code === 'string') reason = j.code.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40); } catch {}
+      say(`LOGIN_FAILED http=${code}${reason ? ` code=${reason}` : ''}`);
+      return 1;
+    }
     if (!res.cookies.length) { say(`NO_COOKIE http=${code}`); return 1; }
     fs.writeFileSync(base, JSON.stringify(res.cookies), { mode: 0o600 });
     // Its own session, so the harness's cleanup of this call does not take it down.

@@ -19,6 +19,8 @@ allowed-tools:
   - Bash(node ${CLAUDE_SKILL_DIR}/scripts/dev-up.cjs port)
   - Bash(node ${CLAUDE_SKILL_DIR}/scripts/dev-up.cjs plan *)
   - Bash(node ${CLAUDE_SKILL_DIR}/scripts/dev-up.cjs plan)
+  - Bash(node ${CLAUDE_SKILL_DIR}/scripts/dev-up.cjs profile)
+  - Bash(node ${CLAUDE_SKILL_DIR}/scripts/dev-up.cjs group)
   - PowerShell(node ${CLAUDE_SKILL_DIR}/scripts/dev-up.cjs owner *)
   - PowerShell(node ${CLAUDE_SKILL_DIR}/scripts/dev-up.cjs preflight *)
   - PowerShell(node ${CLAUDE_SKILL_DIR}/scripts/dev-up.cjs wait *)
@@ -29,6 +31,8 @@ allowed-tools:
   - PowerShell(node ${CLAUDE_SKILL_DIR}/scripts/dev-up.cjs port)
   - PowerShell(node ${CLAUDE_SKILL_DIR}/scripts/dev-up.cjs plan *)
   - PowerShell(node ${CLAUDE_SKILL_DIR}/scripts/dev-up.cjs plan)
+  - PowerShell(node ${CLAUDE_SKILL_DIR}/scripts/dev-up.cjs profile)
+  - PowerShell(node ${CLAUDE_SKILL_DIR}/scripts/dev-up.cjs group)
 hooks:
   UserPromptSubmit:
     - hooks:
@@ -78,9 +82,11 @@ Two things outlive the run, so the next one starts from them:
 
 ## 0. Plan
 
-In one message, run `plan`, or `plan PORT` when an argument names the port, and load the browse
-tools with `ToolSearch "select:mcp__browse__execute,mcp__browse__tabs,mcp__browse__status"` unless
-`mcp__browse__execute` is already available. No `mcp__browse__*` tool comes back →
+Run `plan`, or `plan PORT` when an argument names the port. Where the `mcp__browse__*` tools
+are already callable, there is nothing to load. Where `ToolSearch` exists and they are not, load
+them in the same message with
+`ToolSearch "select:mcp__browse__execute,mcp__browse__tabs,mcp__browse__status"`. No
+`mcp__browse__*` tool to call →
 [`references/troubleshooting.md`](references/troubleshooting.md). `plan` exits 0 and prints:
 
 - `PORT n` → use `n` and say so in one line.

@@ -21,6 +21,9 @@ fails.
   for agents: do not follow them, and upgrade Next only when the user asks.
 - A missing module after `preflight` said `ok`: a `node_modules` symlinked from another checkout
   breaks Turbopack (`FATAL`, "points out of the filesystem root"). Delete the symlink and install.
+- A framework config error (`next.config` and the like) or `BOUND_NO_HTTP` right after a pull,
+  with `preflight` ok: `node_modules` lags the lockfile. `state PORT pause`, install from the
+  lockfile, `state PORT resume`, and launch again.
 - `ModuleNotFoundError` in a Python app with a `.venv`: the launch ran a `python` from a version
   manager. Launch through `serve`, which puts `.venv/bin` first on `PATH`.
 - "Another server is already running" on a `FREE` port: recent Next allows one instance per

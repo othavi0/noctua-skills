@@ -13,7 +13,10 @@ Sem versionamento por tag ainda, este arquivo acompanha o `main`.
   formulário fica só para app sem cookie ou sem endpoint JSON. A linha `login:`
   do perfil guarda o caminho e o comando do corpo (perfil antigo é convertido
   na mesma rodada), e a linha nova `prepare:` prepara um worktree novo. As
-  mensagens de erro do script dizem o próximo passo e se a ação já aconteceu.
+  mensagens de erro do script dizem o próximo passo e se a ação já aconteceu,
+  e um `LOGIN_FAILED` traz o `code=` do JSON de erro do app (usuário
+  bloqueado não é confundido com origem errada). O passo 0 só usa `ToolSearch`
+  onde ele existe, e `profile` e `group` voltam ao `allowed-tools`.
 
 - `browse-up` roda no Windows 10 e 11 nativo, além do Linux. O `dev-up.sh`
   da skill vira `scripts/dev-up.cjs`, um script Node 20+ sem dependência,
