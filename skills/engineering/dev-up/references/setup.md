@@ -2,6 +2,9 @@
 
 ## ToolSearch returns no `mcp__claude-in-chrome__*` tool
 
+In a Claude Code session in Code Mode, where every tool runs inside `REPL`, Claude in Chrome is not
+available. Tell the user that dev-up does not run there and point them to `/browse-up`; stop.
+
 The extension is not connected to this session, which says nothing about whether this machine has
 Chrome. Ask the user to run `/chrome` and pick Reconnect, then load the tools again. Go on to the
 next section only when `list_connected_browsers` then returns no browser or errors.

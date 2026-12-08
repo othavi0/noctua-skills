@@ -43,7 +43,8 @@ alone and leaves the browser to `agent-browser`. In a fresh git worktree it chec
 `node_modules` first, because a launch that dies on `esbuild: command not found`
 costs a full turn. Needs the
 [claude-in-chrome](https://code.claude.com/docs/en/chrome) browser connection,
-and walks through that one-time setup itself on first run.
+and walks through that one-time setup itself on first run. It does not run in a
+Claude Code session in Code Mode, which has no Claude in Chrome; use `browse-up` there.
 
 **[browse-up](./skills/engineering/browse-up/SKILL.md)** is `dev-up` rebuilt on
 [Browse](https://opencode.ai/product/browse), after I read every past `dev-up`

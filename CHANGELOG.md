@@ -5,6 +5,16 @@ Sem versionamento por tag ainda, este arquivo acompanha o `main`.
 
 ## [Unreleased]
 
+- `dev-up`: comando `plan [PORT]` no `dev-up.sh`, que imprime numa chamada a
+  porta, o grupo, o dono da porta e o perfil do repo; o SKILL.md começa por
+  ele e usa as linhas `app_dir`, `dev`, `login`, `session`, `users` e
+  `prepare` do perfil no lugar da descoberta, e grava o perfil no fim quando
+  não há. Sem navegador local, pede uma vez e espera; em Code Mode diz que não
+  roda e indica a `browse-up`. Depois de um `browser_batch` que falhou no
+  meio de um envio, lê a página antes de repetir. As mensagens de erro do
+  script dizem o próximo passo e se a ação já pode ter acontecido. Sai a
+  comparação com o script da `browse-up`, que deixou de ser o mesmo arquivo.
+
 - `browse-up` roda no Windows 10 e 11 nativo, além do Linux. O `dev-up.sh`
   da skill vira `scripts/dev-up.cjs`, um script Node 20+ sem dependência,
   com os mesmos comandos e as mesmas linhas de saída. A porta sai do `ss` no

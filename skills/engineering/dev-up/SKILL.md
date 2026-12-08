@@ -10,6 +10,7 @@ description: >-
 # Drop them before uploading this folder to claude.ai or the Skills API.
 argument-hint: "[port]"
 allowed-tools:
+  - Bash(bash ${CLAUDE_SKILL_DIR}/scripts/dev-up.sh plan*)
   - Bash(bash ${CLAUDE_SKILL_DIR}/scripts/dev-up.sh owner *)
   - Bash(bash ${CLAUDE_SKILL_DIR}/scripts/dev-up.sh preflight *)
   - Bash(bash ${CLAUDE_SKILL_DIR}/scripts/dev-up.sh wait *)
@@ -39,12 +40,11 @@ command.
 
 ## Invocation
 
-- `/dev-up PORT`: steps 1, 2, 4 and 5.
+- `/dev-up PORT`: steps 0, 1, 2, 4 and 5.
 - The request says headless or agent-browser, or you are an agent testing with no user at the tab:
-  steps 1 and 2, then [Headless](#headless). No tab.
+  steps 0, 1 and 2, then [Headless](#headless). No tab.
 - The argument is a URL: open a tab on it (steps 4.1 to 4.2.4 with that URL). No server or state.
-- No argument: a `.state` of this checkout with a live port → use that port and say so in one line.
-  No `dev` script in the folder → say there is nothing to run. Otherwise ask for the port.
+- No argument: step 0 picks the port. No `dev` script in the folder → say there is nothing to run.
 - Called in the middle of other work, to check that work, with no request to see the result: run
   the steps, then shut down what this run started as [Shutting down](#shutting-down) says. The
   handback becomes one line in that task's report.
@@ -69,9 +69,20 @@ command.
   `Invalid origin`. Prefix the dev command with every variable the `warn` lines name, pointed at
   the app URL: `BETTER_AUTH_URL=http://PORT.localhost:PORT next dev -p PORT`.
 
+## 0. Plan
+
+`plan`, or `plan PORT` when the user named the port, prints in one call what the run starts from.
+`NO_PORT` and `NO_PROFILE` mean a repo this skill has not seen yet. The profile, one file per repo in
+`~/.cache/dev-up/profiles/`, is shared by its worktrees and clones.
+
+- `PORT n` → use `n`; say it in one line when the user named none. `NO_PORT next=n` → use `n`.
+  `NO_PORT` → the port the manifest's `dev` script names, else ask. `OWNER` is step 1's answer.
+- `PROFILE file=F` → its lines, with `PORT` filled in, replace the discovery in steps 2 and 4.2.3;
+  read no app code for them. `NO_PROFILE file=F` → discover, then write `F` in step 5.
+
 ## 1. Who holds the port
 
-`owner PORT` prints `FREE`, or `BUSY pid=N cwd=DIR mine=... via=... state=...`:
+`owner PORT`, or step 0's `OWNER` line, prints `FREE`, or `BUSY pid=N cwd=DIR mine=... via=... state=...`:
 
 - `FREE` → `state PORT init`, from any folder of the checkout you will serve, then step 2.
 - `mine=yes state=mine` → this session already set it up. `state PORT show` says which piece is
@@ -90,17 +101,18 @@ command.
 
 ## 2. Start the server
 
-1. `preflight`, with no port, in the app's directory. Run every `run` line it prints; a `todo` line needs a
-   decision. A `warn pinned port` line means an auth callback or CORS origin is pinned to an address. Even when
-   it names this same port, the host differs (`PORT.localhost`, not `localhost`):
-   keep the user's port and prefix the dev command as in [Gotchas](#gotchas). A `warn served` line means this directory already
-   runs a dev server on another port, and Next 16 starts one `next dev` per folder: use the server
-   that runs, with no question. `state PORT rm`, say the real port in one line, and go back to
-   step 1 with it.
-2. Find the dev command in the manifest. In a monorepo (`workspaces`, `turbo.json`,
-   `pnpm-workspace.yaml`, `nx.json`) the root `dev` starts every app: list the workspaces with a
-   `dev` script, ask with `AskUserQuestion` when there is more than one, and launch from that app's
-   directory.
+1. `preflight`, with no port, in the app's directory. Run every `run` line it prints, or the
+   profile's `prepare` line instead when they are about dependencies or `.env`; a `todo` line needs
+   a decision. A `warn pinned port` line means an auth callback or CORS origin is pinned to an
+   address. Even when it names this same port, the host differs (`PORT.localhost`, not
+   `localhost`): keep the user's port and prefix the dev command as in [Gotchas](#gotchas). A `warn
+   served` line means this directory already runs a dev server on another port, and Next 16 starts
+   one `next dev` per folder: use the server that runs, with no question. `state PORT rm`, say the
+   real port in one line, and go back to step 1 with it.
+2. Take the app directory and dev command from the profile's `app_dir` and `dev`, else find the
+   dev command in the manifest. In a monorepo (`workspaces`, `turbo.json`, `pnpm-workspace.yaml`,
+   `nx.json`) the root `dev` starts every app: list the workspaces with a `dev` script, ask with
+   `AskUserQuestion` when there is more than one, and launch from that app's directory.
 3. Pin the port with the framework's flag (`--port`, `-p`; add Vite's `--strictPort`) or the app's
    `PORT` env var. When the `dev` script already hardcodes a port, run the script's command itself
    with the number swapped and the env prefix kept: `TZ=UTC next dev -p 3001` becomes
@@ -153,14 +165,13 @@ Load the browser tools in one call:
 ToolSearch "select:mcp__claude-in-chrome__list_connected_browsers,mcp__claude-in-chrome__select_browser,mcp__claude-in-chrome__tabs_context_mcp,mcp__claude-in-chrome__tabs_create_mcp,mcp__claude-in-chrome__navigate,mcp__claude-in-chrome__read_console_messages,mcp__claude-in-chrome__read_network_requests,mcp__claude-in-chrome__browser_batch,mcp__claude-in-chrome__javascript_tool,mcp__claude-in-chrome__tabs_close_mcp"
 ```
 
-No `mcp__claude-in-chrome__*` tool comes back → [`references/setup.md`](references/setup.md). With
-no local browser connected, ask the user to connect it and wait: never open the app with another
-browser tool in its place.
+No `mcp__claude-in-chrome__*` tool comes back → [`references/setup.md`](references/setup.md).
 
 1. Browser. `list_connected_browsers`, then keep only devices on this machine, since `localhost`
    resolves only here: `onThisComputer: true` when the field is present, else `isLocal: true`.
-   - None local → ask the user to open this machine's browser and click Connect in the extension,
-     then list again. The call errors → [`references/setup.md`](references/setup.md).
+   - None local → ask the user once to open this machine's browser and click Connect in the
+     extension, then wait for the answer: no second `list_connected_browsers`, no `pgrep`, no
+     other browser tool. The call errors → [`references/setup.md`](references/setup.md).
    - One local → use it.
    - Several local → read `${XDG_CONFIG_HOME:-$HOME/.config}/dev-up/browser` before any question.
      It holds `deviceId=` and `name=` lines. Either one can change between sessions, so a device
@@ -189,14 +200,13 @@ browser tool in its place.
         bash ${CLAUDE_SKILL_DIR}/scripts/dev-up.sh login PORT <sign-in path> -- "<command that prints the request body>"
         ```
 
-        The path is the app's sign-in endpoint, which the repo or the server log names (Better
-        Auth: `/api/auth/sign-in/username` or `/api/auth/sign-in/email`). The command builds the
-        body from the repo's test-user file, such as
-        `-- "jq -c --arg u USER '{username:\$u, password:.[\$u]}' .usuarios-teste.json"`; run `login`
-        from the folder that path is relative to. The app's login form names which endpoint it posts to. `LOGIN http=N cookies=N open=URL` → `navigate` the tab
+        Path and command come from the profile's `login` line, `USER` set to a user from `users`.
+        Without one, the path is where the app's login form posts (Better Auth:
+        `/api/auth/sign-in/username` or `/sign-in/email`), and the command prints the body from the
+        repo's test-user file as in step 5's example, run from the folder that file is relative to. `LOGIN http=N cookies=N open=URL` → `navigate` the tab
         to that URL within 60 s, with the title call; later than that, run `login` again. The URL is on another port of the same host: a
         one-shot responder that sets the session cookies and redirects to the app. Confirm the
-        user from the app's session endpoint (Better Auth: `/api/auth/get-session`) or the name the page
+        user from the app's session endpoint (the profile's `session`; Better Auth: `/api/auth/get-session`) or the name the page
         shows, and report that name. Read only the user name out of that endpoint: the rest of its
         answer is the session token.
         - `LOGIN_FAILED http=401` → wrong user or wrong body. Fix it once; apps lock a user after
@@ -240,6 +250,19 @@ The observer puts the prefix back when the app sets its own title on a route cha
 reload, from HMR or the browser, drops it until the next `navigate`.
 
 ## 5. Hand back
+
+With `NO_PROFILE` in step 0, write `F` once the run proved each line, paths from the checkout root,
+`PORT` for the port, no password; add `prepare: CMD` when the repo has a command that sets up a
+new worktree. A line a run proves wrong → fix it in the same run.
+
+```
+app_dir: apps/web
+port: 3001
+dev: BETTER_AUTH_URL=http://PORT.localhost:PORT next dev --port PORT
+login: /api/auth/sign-in/username -- jq -c --arg u USER '{username:$u, password:.[$u]}' .usuarios-teste.json
+session: /api/auth/get-session → user.name
+users: .usuarios-teste.json, an object {user: password}; default user teste-admin
+```
 
 `state PORT show` lists the tab id and whether the server is alive. Report the port, the log path,
 the logged-in user, the tab id, and the smoke result: clean, the boot errors it
