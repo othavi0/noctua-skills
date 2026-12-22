@@ -51,7 +51,8 @@ Claude Code session in Code Mode, which has no Claude in Chrome; use `browse-up`
 session to see where the runs lost time. The server and the port-as-key stay.
 The watcher is opt-in: the prompt hook already prints new log errors. A profile
 per repo keeps the app directory, the dev command and the login endpoint, and
-each worktree keeps its port, so a second run skips the discovery. Each checkout gets its own tab group in the browser, named after the repo and the worktree, so the tabs of two projects never share one. The tab is now `dev-PORT`, an id the agent picks, so nothing
+each worktree keeps its port, so a second run skips the discovery: one `up` starts the server
+and logs in. Each checkout gets its own tab group in the browser, named after the repo and the worktree, so the tabs of two projects never share one. The tab is now `dev-PORT`, an id the agent picks, so nothing
 tracks a tab id, selects a browser or patches the tab title. A browser call
 through Browse measured about 70 ms here, against about 850 ms through Claude in
 Chrome. The biggest complaint in those sessions was login: the old skill told me
@@ -59,8 +60,8 @@ to type the test password, and I asked the agent to do it eight times. Now the
 script posts the password from the project's seed to the app and hands the
 session cookie to the tab, so the password reaches neither the conversation nor
 the page, and a real account or a 2FA prompt goes back to me
-with `handoff`. The skill and its references take 608 lines, against 490 in
-`dev-up`, with the rules for driving the tab in `SKILL.md` and the parts a normal run skips (Windows, layout, the log watcher) in `references/`. Needs the Browse extension
+with `handoff`. The skill and its references take 632 lines, against 490 in
+`dev-up`, with the rules for driving the tab in `SKILL.md` and the parts a normal run skips (the start by hand, Windows, layout, the log watcher) in `references/`. Needs the Browse extension
 and its MCP server (`browse install -a claude`). Runs on Linux and on Windows 10
 and 11, with Node 20 or later and no other dependency. On Linux the server runs
 as a systemd user unit with a memory cap; on Windows a small supervisor process

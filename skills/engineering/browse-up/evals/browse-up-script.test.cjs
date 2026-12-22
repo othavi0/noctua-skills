@@ -540,9 +540,51 @@ const s = net.createServer().listen(+port, '127.0.0.1', () => {
   await relayGet(r.out.split('open=')[1] || 'http://x:1/');
   check('no login output holds the password, the response body or a cookie value', String(loginOut.filter((l) => /hunter2|s3cr3t|token/.test(l)).length), '0');
 
+  // up: the same fake app, started from a profile.
+  r = du(['up', String(PF)], { cwd: fresh });
+  check('up without a profile stops and names the file', `${r.out.split('\n').join('|')} exit=${r.code}`, `PORT ${PF}|GROUP label=fresh|NO_PROFILE file=*.md exit=1`);
+  const profile = lines(out(['profile']))[0].replace(/^PROFILE file=/, '');
+  const setProfile = (...ls) => fs.writeFileSync(profile, ['app_dir: .', ...ls, ''].join('\n'));
+  const dev = `dev: DEV_UP_PROBE=http://PORT.localhost:PORT ${node(FAKE, 'PORT')}`;
+  setProfile(dev, 'prepare: make ready', `login: /api/sign-in -- ${json}`);
+  r = du(['up', String(PA)]);
+  check('up leaves a port that another process holds', `${lines(r.out).pop()} exit=${r.code}`, 'OWNER BUSY * mine=no * exit=1');
+  fs.writeFileSync(path.join(APP, 'package.json'), '{}');
+  fs.writeFileSync(path.join(APP, 'package-lock.json'), '{}');
+  fs.renameSync(path.join(APP, 'node_modules'), path.join(APP, 'nm-away'));
+  r = du(['up', String(PF)]);
+  check('up stops at a missing install and names the prepare command', `${r.out.split('\n').slice(3).join('|')} exit=${r.code}`, 'run cd * && npm ci|PREPARE make ready exit=1');
+  check('and starts nothing', out(['owner', PF]), 'FREE');
+  fs.renameSync(path.join(APP, 'nm-away'), path.join(APP, 'node_modules'));
+  const upLogin = du(['up', String(PF)], { timeout: 300000 });
+  check('up serves, waits, logs in and ends with UP', `${upLogin.out.split('\n').slice(2).join('|')} exit=${upLogin.code}`,
+    `OWNER FREE|STARTED unit=dev-up-${PF} *|READY http=401|LOGIN http=200 cookies=2 open=http://${PF}.localhost:*/|UP tab=dev-${PF} url=http://${PF}.localhost:${PF} exit=0`);
+  check('up prints no password and no cookie value', String(/hunter2|s3cr3t/.test(upLogin.both)), 'false');
+  await relayGet((upLogin.out.match(/open=(\S+)/) || [, 'http://x:1/'])[1]);
+  check('up takes the port for this session', out(['state', PF, 'get', 'session']), 'session-a');
+  r = du(['up', String(PF)]);
+  check('a second up keeps the server and does not log in again', `${r.out.split('\n').slice(2).join('|')} exit=${r.code}`,
+    `OWNER BUSY * mine=yes via=dev-up state=mine|UP tab=dev-${PF} url=* exit=0`);
+  du(['stop', PF]);
+  r = du(['up', String(PF), '--no-login'], { timeout: 300000 });
+  check('up --no-login leaves the login out', `${r.out.split('\n').slice(4).join('|')} exit=${r.code}`, `READY http=401|UP tab=dev-${PF} * exit=0`);
+  du(['stop', PF]);
+  setProfile(`dev: ${node(SRV, 'PORT', 'fail')}`);
+  r = du(['up', String(PF)], { timeout: 300000 });
+  check('up ends with the verdict of a server that dies', `${r.out.split('\n').slice(4)[0]} ${/^UP /m.test(r.out)} exit=${r.code}`, 'DIED false exit=1');
+  du(['stop', PF]);
+  if (bash) {
+    setProfile(`dev: PORT=PORT; export PORT; exec ${node(SRV, '$PORT')}`);
+    r = du(['up', String(PF)], { timeout: 300000 });
+    check('PORT as a variable name in the dev line stays', `${lines(r.out).pop()} exit=${r.code}`, `UP tab=dev-${PF} * exit=0`);
+    du(['stop', PF]);
+  }
+  du(['state', PF, 'rm']);
+  check('up refuses a port that is no number', `exit=${du(['up', 'x']).code}`, 'exit=2');
+
   check('help prints the whole header', lines(out(['help'])).pop(), '# Exit codes: *');
   const usage = du(['bogus']);
-  const commands = ['owner', 'preflight', 'serve', 'wait', 'logs', 'watch', 'stop', 'state', 'plan', 'port', 'profile', 'group', 'login', 'gc', 'unwatched'];
+  const commands = ['owner', 'preflight', 'serve', 'wait', 'logs', 'watch', 'stop', 'state', 'plan', 'up', 'port', 'profile', 'group', 'login', 'gc', 'unwatched'];
   check('an unknown command exits 2 and lists every command',
     `${commands.filter((c) => !new RegExp(`^#   ${c}\\b`, 'm').test(usage.out)).join(' ')} exit=${usage.code}`, ' exit=2');
   fs.writeFileSync(path.join(cache(), `${P}.log`), 'one\ntwo\nthree\n');

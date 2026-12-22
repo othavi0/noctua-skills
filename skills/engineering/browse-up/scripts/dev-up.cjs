@@ -42,6 +42,14 @@
 //                         label=L, OWNER and the owner line for that port or for next= (left out
 //                         after a plain NO_PORT), then PROFILE file=F and the file, or NO_PROFILE
 //                         file=F, always last
+//   up [PORT] [--no-login]
+//                         a whole start from the profile: the lines of plan without the profile, then
+//                         preflight, state init, serve, wait and login, and last UP tab=dev-PORT
+//                         url=URL (exit 0). It stops at the first step that needs a decision, with
+//                         that step's line last (exit 1): NO_PORT, NO_PROFILE file=F, OWNER, the run,
+//                         todo and warn served lines of preflight (then PREPARE CMD when the profile
+//                         has one; up does not run it), a verdict of wait or login, or LOGIN_SKIPPED.
+//                         A server this checkout already runs is kept, with no new login
 //   profile               what a run needs to know about this repo, written once and shared by
 //                         every worktree and clone: PROFILE file=F and the file | NO_PROFILE file=F
 //                         (exit 1). The agent writes F itself. It holds no password
@@ -522,22 +530,24 @@ function checkKv(kv) {
   }
 }
 
+// Takes the port's state for this session and says whether the session already had it.
+function stateInit(port) {
+  mkcache();
+  const dir = toplevel(process.cwd());
+  if (stateOwner(port) === 'mine') { stateWrite(port, [`dir=${dir}`]); return true; }
+  if (stateGet(port, 'dir') !== dir) rm(f(port, 'exclude'));
+  rm(f(port, 'state'), f(port, 'paused'));
+  stateWrite(port, [`session=${sessionId()}`, `dir=${dir}`]);
+  portRecord(port);
+  return false;
+}
+
 function cmdState(port, op = 'show', args) {
   mkcache();
   const sf = f(port, 'state');
-  const top = () => toplevel(process.cwd());
   switch (op) {
     case 'init':
-      if (stateOwner(port) === 'mine') {
-        stateWrite(port, [`dir=${top()}`]);
-        say(`kept: this session already owns ${sf}`);
-        write(1, read(sf));
-        return 0;
-      }
-      if (stateGet(port, 'dir') !== top()) rm(f(port, 'exclude'));
-      rm(sf, f(port, 'paused'));
-      stateWrite(port, [`session=${sessionId()}`, `dir=${top()}`]);
-      portRecord(port);
+      if (stateInit(port)) say(`kept: this session already owns ${sf}`);
       write(1, read(sf));
       return 0;
     case 'get':
@@ -677,17 +687,18 @@ function cmdPlan(arg) {
   return 0;
 }
 
-function cmdPreflight(arg) {
+function preflightLines(arg) {
+  const out = [];
   const dir0 = arg || process.cwd();
   if (!isDir(dir0)) die(2, `no such dir ${arg || ''}`);
   const dir = real(dir0), top = toplevel(dir);
   const m = /^worktree (.*)$/m.exec(git(dir, 'worktree', 'list', '--porcelain'));
   const main = m ? path.resolve(m[1]) : '';
   const wt = main && !samePath(main, top) ? 'yes' : 'no';
-  say(`ok checkout ${top} worktree=${wt}`);
+  out.push(`ok checkout ${top} worktree=${wt}`);
   for (const { port, pid } of listeners()) {
     if (!pid || ancestor(pid)) continue;
-    if (samePath(procs.cwd(pid), dir)) say(`warn served: this directory already serves port ${port} (pid ${pid})`);
+    if (samePath(procs.cwd(pid), dir)) out.push(`warn served: this directory already serves port ${port} (pid ${pid})`);
   }
 
   let lock = '';
@@ -702,18 +713,18 @@ function cmdPreflight(arg) {
   const [mgr, install] = MGR[path.basename(lock)] || [];
   const pkg = read(path.join(dir, 'package.json'));
   if (pkg !== null) {
-    for (const l of pkg.split('\n')) if (/"dev"[ \t]*:/.test(l)) say(`ok dev script: ${l.replace(/^\s*/, '').replace(/\r$/, '')}`);
-    if (!mgr) say('todo no lockfile found; install the dependencies the way the README says');
-    else if (isDir(path.join(dir, 'node_modules'))) say(`ok node_modules present, manager ${mgr}`);
-    else say(`run cd ${q(path.dirname(lock))} && ${install}`);
+    for (const l of pkg.split('\n')) if (/"dev"[ \t]*:/.test(l)) out.push(`ok dev script: ${l.replace(/^\s*/, '').replace(/\r$/, '')}`);
+    if (isDir(path.join(dir, 'node_modules'))) out.push(`ok node_modules present, ${mgr ? `manager ${mgr}` : 'no lockfile'}`);
+    else if (!mgr) out.push('todo no lockfile found; install the dependencies the way the README says');
+    else out.push(`run cd ${q(path.dirname(lock))} && ${install}`);
   }
 
   if (exists(path.join(dir, 'pyproject.toml')) || exists(path.join(dir, 'requirements.txt'))) {
     const bin = WIN ? '.venv/Scripts' : '.venv/bin';
-    if (isDir(path.join(dir, '.venv'))) say(`ok .venv present; serve puts ${bin} first on PATH`);
-    else if (exists(path.join(dir, 'uv.lock'))) say(`run cd ${q(dir)} && uv sync`);
-    else if (exists(path.join(dir, 'requirements.txt'))) say(`run cd ${q(dir)} && ${WIN ? 'python' : 'python3'} -m venv .venv && ${bin}/pip install -r requirements.txt`);
-    else say(`todo create ${path.join(dir, '.venv')} the way the README says`);
+    if (isDir(path.join(dir, '.venv'))) out.push(`ok .venv present; serve puts ${bin} first on PATH`);
+    else if (exists(path.join(dir, 'uv.lock'))) out.push(`run cd ${q(dir)} && uv sync`);
+    else if (exists(path.join(dir, 'requirements.txt'))) out.push(`run cd ${q(dir)} && ${WIN ? 'python' : 'python3'} -m venv .venv && ${bin}/pip install -r requirements.txt`);
+    else out.push(`todo create ${path.join(dir, '.venv')} the way the README says`);
   }
 
   if (wt === 'yes') {
@@ -722,8 +733,8 @@ function cmdPreflight(arg) {
       const src = path.join(main, rel, e), dst = path.join(dir, e);
       if (exists(dst) || !exists(src)) continue;
       if (run('git', ['-C', dir, 'check-ignore', '-q', e]).code === 0) {
-        say(WIN ? `run copy ${q(src)} ${q(dst)}` : `run ln -s ${q(src)} ${q(dst)}`);
-      } else say(`todo ${e} exists in the main checkout but is not gitignored here; ask before copying it`);
+        out.push(WIN ? `run copy ${q(src)} ${q(dst)}` : `run ln -s ${q(src)} ${q(dst)}`);
+      } else out.push(`todo ${e} exists in the main checkout but is not gitignored here; ask before copying it`);
     }
   }
 
@@ -734,11 +745,12 @@ function cmdPreflight(arg) {
       const key = mm[2];
       if (/SUPABASE|API|DATABASE|DB_|REDIS|POSTGRES|MONGO/.test(key)) continue;
       if (!/AUTH|SITE|APP_URL|BASE_URL|PUBLIC_URL|FRONTEND|WEB_URL|ORIGIN|CALLBACK|REDIRECT/.test(key)) continue;
-      say(`warn pinned port: ${name} ${key} expects port ${mm[4]}`);
+      out.push(`warn pinned port: ${name} ${key} expects port ${mm[4]}`);
     }
   }
-  return 0;
+  return out;
 }
+function cmdPreflight(arg) { for (const l of preflightLines(arg)) say(l); return 0; }
 
 function cmdServe(port, args) {
   let dir = process.cwd(), mem = process.env.DEV_UP_MEM || '8G', swap = process.env.DEV_UP_SWAP || '1G';
@@ -1021,6 +1033,52 @@ async function cmdLogin(port, args) {
   }
 }
 
+// The profile as a map, with PORT replaced by the port, except as a variable's name (PORT=3000, $PORT).
+function profileFor(port) {
+  const out = {};
+  for (const l of (read(profileFile()) || '').split(/\r?\n/)) {
+    const m = /^([a-z_]+):[ \t]*(.*)$/.exec(l);
+    if (m) out[m[1]] = m[2].trim().replace(/(?<![\w${])PORT\b(?!=)/g, port);
+  }
+  return out;
+}
+
+async function cmdUp(args) {
+  const rest = args.filter((a) => a !== '--no-login');
+  if (rest.length > 1 || (rest[0] && !/^\d+$/.test(rest[0]))) die(2, `up [PORT] [--no-login], got '${args.join(' ')}'`);
+  const { port, line } = rest[0] ? { port: rest[0], line: `PORT ${rest[0]}` } : pickPort('');
+  say(line);
+  say(groupLine());
+  const p = profileFor(port);
+  if (!p.app_dir || !p.dev) { say(`NO_PROFILE file=${profileFile()}`); return 1; }
+  if (!port) return 1;
+  const owner = ownerLine(port);
+  say(`OWNER ${owner.line}`);
+  if (!owner.ok) return 1;
+  // The profile's paths and commands are relative to the checkout root.
+  process.chdir(toplevel(process.cwd()));
+  if (owner.line === 'FREE') {
+    const needs = preflightLines(p.app_dir).filter((l) => /^(run|todo|warn served)/.test(l));
+    if (needs.length) {
+      needs.forEach((l) => say(l));
+      if (p.prepare && needs.some((l) => !l.startsWith('warn'))) say(`PREPARE ${p.prepare}`);
+      return 1;
+    }
+  }
+  stateInit(port);
+  if (owner.line === 'FREE') {
+    cmdServe(port, ['--dir', p.app_dir, '--', p.dev]);
+    if (await cmdWait(port)) return 1;
+    if (p.login && !args.includes('--no-login')) {
+      const m = /^(\/\S*)(?:\s+--type\s+(\S+))?\s+--\s+(.+)$/.exec(p.login);
+      if (!m) { say('LOGIN_SKIPPED: the profile login line is not PATH [--type T] -- CMD'); return 1; }
+      if (await cmdLogin(port, [m[1], ...(m[2] ? ['--type', m[2]] : []), '--', m[3]])) return 1;
+    }
+  }
+  say(`UP tab=dev-${port} url=http://${port}.localhost:${port}`);
+  return 0;
+}
+
 // The one-shot responder of login. It reads the cookies from the file, deletes it, listens on a
 // free port of 127.0.0.1 and writes that port to FILE.port, then answers the first GET with the
 // cookies and a 302 to the app. It exits after that GET, or after 60 s without one.
@@ -1078,6 +1136,7 @@ async function main([cmd = '', ...a]) {
     case 'plan':
       if (a[0] && !/^\d+$/.test(a[0])) die(2, `plan [PORT]: PORT must be a number, got '${a[0]}'`);
       return cmdPlan(a[0] || '');
+    case 'up': return cmdUp(a);
     case 'profile': return cmdProfile();
     case 'group': return cmdGroup();
     case 'login': return cmdLogin(a[0], a.slice(1));

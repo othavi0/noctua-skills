@@ -68,27 +68,32 @@ Two things outlive the run, so the next one starts from them:
 - Each checkout keeps its **port**. `plan` prints the one this checkout used last, so a worktree
   returns to the host that holds its login cookie.
 
-## 0. Plan
+## Start with `up`
 
-Run `plan`, or `plan PORT` when an argument names the port. Where the `mcp__browse__*` tools
-are already callable, there is nothing to load. Where `ToolSearch` exists and they are not, load
-them in the same message with
+Run `up`, or `up PORT` when an argument names the port, as a foreground shell call with
+`timeout: 600000`. Add `--no-login` when the request names another test user than the profile's
+default, or none. Where the `mcp__browse__*` tools are already callable, there is nothing to load.
+Where `ToolSearch` exists and they are not, load them in the same message with
 `ToolSearch "select:mcp__browse__execute,mcp__browse__tabs,mcp__browse__status"`. No
 `mcp__browse__*` tool to call →
-[`references/troubleshooting.md`](references/troubleshooting.md). `plan` exits 0 and prints:
+[`references/troubleshooting.md`](references/troubleshooting.md).
 
-- `PORT n` → use `n` and say so in one line.
-- `NO_PORT next=n` → use `n`: the first port nothing listens on, counting up from the profile's
-  `port`. The profile's `port` is where a new checkout starts counting, so it stays as it is
-  when this checkout lands on another one.
-- `NO_PORT` alone → `plan <the port in the manifest's dev script>`. Ask only when the script
-  names none.
-- `GROUP label=LABEL` → keep `LABEL` for every `tabs` call.
+`up` picks the port, checks who holds it, starts the server, waits for it and logs in, all from the
+repo's profile. Read its last line. Steps 0 to 2 are in [`references/by-hand.md`](references/by-hand.md):
+
+- `UP tab=dev-PORT url=URL` → step 3, with the `LABEL` of its `GROUP` line. `OPEN` is the `open=` URL
+  of its `LOGIN` line, good for 60 s. With no `LOGIN` line, step 3 says how to log in.
+- `PREPARE CMD` → run `CMD` from the checkout root, then `up` again.
+- `run ...`, `todo ...` or `warn served ...` → step 2.2 for each such line, then `up` again. A `todo`
+  that stays → steps 2.3 to 2.5.
+- `NO_PROFILE` or `NO_PORT` → step 0.
 - `OWNER ...` → step 1.
-- `PROFILE file=F` → the lines below it replace steps 2.1 and 2.3 and the discovery in
-  [`references/login.md`](references/login.md). Replace `PORT` in them with the port. Its `dev`
-  line already carries the prefix that a `warn pinned port` asks for.
-- `NO_PROFILE file=F` → discover as the steps say, then write `F` in step 4.
+- A verdict of `wait` and its log tail → step 2.5.
+- `LOGIN_FAILED`, `NO_COOKIE`, `CMD_FAILED` or `LOGIN_SKIPPED` → the server is up. Go on from the
+  verdict in [`references/login.md`](references/login.md).
+
+Every server this session starts goes through `up` or `serve` and stops through `stop PORT`, a
+prototype on another port included. A `pkill -f` by name kills this shell too.
 
 ## Back in the middle of a run
 
@@ -97,63 +102,10 @@ After a compaction, a restart or long subagent work, check before you touch the 
 step of each dead piece. An app session can expire while the run sits idle, so read `page.url()`
 before you take a screenshot.
 
-## 1. Who holds the port
-
-The `OWNER` line says `FREE`, or `BUSY pid=N cwd=DIR mine=... via=... state=...`:
-
-- `FREE` → `state PORT init`, then step 2.
-- `mine=yes state=mine` → this session already set it up. Go to "Back in the middle of a run".
-- `mine=yes`, any other state → this checkout already serves it. `state PORT init`, skip step 2.
-- `mine=worktree` → another checkout of this repo serves it, often for another session. Leave it
-  alone, whatever `state=` says: `port PORT` names the next free port. Serve there and say so in
-  one line. Take the port over with Restart only when the user asks for this checkout on it.
-- `mine=orphan` → the server's directory was deleted. `stop PORT`, tell the user the pid and cwd
-  it prints, then `state PORT init` and step 2.
-- `mine=no` or `mine=?` → a foreign process. Leave it alone. Run `owner` on the next port up until
-  one is `FREE`, serve there, and tell the user which process holds the port they asked for.
-
-## 2. Start the server
-
-1. Find the app directory, from the profile's `app_dir` when there is one. In a monorepo, that is the workspace whose `dev` script starts the app
-   the user means. Ask with `AskUserQuestion` only when two or more fit.
-2. `preflight <app dir>`. Run every `run` line. A `todo` line needs a decision.
-   - `warn pinned port` → an auth or CORS origin in `.env` names a `localhost` URL. Prefix the
-     dev command with each variable the line names, set to the app URL:
-     `BETTER_AUTH_URL=http://PORT.localhost:PORT next dev -p PORT`. The prefix is for the host,
-     so add it even when the line names the port you serve. Without it, sign-in answers 403
-     `Invalid origin`.
-     The log then says that OAuth is off or the issuer is not loopback → the app accepts OAuth
-     only on plain `localhost`. Tell the user in one line. Username and password login still
-     works.
-   - A `run` or `todo` line about missing dependencies or `.env`, and a profile `prepare` line →
-     run `prepare` from the checkout root in place of those lines.
-   - `warn served` → this directory already runs a dev server on another port, and Next 16 allows
-     one per folder. Use that port: `state PORT rm`, say the real port in one line, and return to
-     step 1 with it.
-3. Build the dev command, from the profile's `dev` line when there is one, else from the
-   manifest's `dev` script. Pin the port with the framework's flag
-   (`--port`, `-p`, plus `--strictPort` for Vite) or the `PORT` variable. When the script
-   hardcodes a port, run the script's own command with the number swapped and its env prefix
-   kept. Leave `package.json` as it is.
-4. Launch with a foreground shell call:
-
-   ```bash
-   node ${CLAUDE_SKILL_DIR}/scripts/dev-up.cjs serve PORT --dir <app dir> -- '<dev command>'
-   ```
-
-   `serve` returns `STARTED unit=dev-up-PORT log=FILE`. The service outlives this session's
-   background-task limits, and on Linux it is capped at 8G of RAM. After you edit `.env` in this
-   session, prefix the command with `set -a; . ./.env; set +a;` (bash, Git Bash on Windows).
-5. `wait PORT`, as a foreground shell call with `timeout: 600000`. `READY` → step 3. Any other
-   verdict prints the log tail: read it, then
-   [`references/troubleshooting.md`](references/troubleshooting.md).
-
-Every server this session starts goes through `serve` and stops through `stop PORT`, a prototype
-on another port included. A `pkill -f` by name kills this shell too.
-
 ## 3. Open the tab
 
-`OPEN` is the app URL. With a profile `login` line, first run `login` as
+`OPEN` is the app URL, or the `open=` URL that `up` printed. With a profile `login` line and no such
+URL, first run `login` as
 [`references/login.md`](references/login.md) says, and `OPEN` is the `open=` URL it prints.
 
 1. `tabs` with `action: "new"`, `id: "dev-PORT"`, `url: OPEN`,
@@ -196,7 +148,7 @@ on another port included. A `pkill -f` by name kills this shell too.
 
 ## 4. Hand back
 
-1. With `NO_PROFILE` in step 0, write the profile to the file it named, now that the run proved
+1. After a `NO_PROFILE`, write the profile to the file it named, now that the run proved
    each line. Paths are relative to the checkout root, and `PORT` stands for the port:
 
    ```
@@ -288,9 +240,9 @@ belongs to `PORT.localhost`.
 
 1. `owner PORT`. `via=dev-up` or `mine=orphan` → `stop PORT`. `via=other` → leave it running,
    serve on the next `FREE` port and tell the user the real port.
-2. `state PORT init` from the directory you will serve. For another worktree, `preflight` there.
-3. Launch and wait as in steps 2.4 and 2.5.
-4. Reload the tab: `await page.goto("http://PORT.localhost:PORT")` on `tab: "dev-PORT"`, then
+2. `up PORT --no-login` from the checkout you will serve. After you edit `.env` in this session,
+   prefix the command with `set -a; . ./.env; set +a;` (bash, Git Bash on Windows).
+3. Reload the tab: `await page.goto("http://PORT.localhost:PORT")` on `tab: "dev-PORT"`, then
    step 3.3 when the URL ends on a login route.
 
 ## Shutting down
