@@ -1,73 +1,64 @@
 ---
 name: stamp-out
-description: Finds bad patterns that spread through a repository, proves each one, and with --fix removes a class per PR and locks it out.
+description: Finds slow patterns that spread through a repository, proves each one, and with --fix removes a class per PR and locks it out.
 disable-model-invocation: true
-argument-hint: "[--fix] [class or path]"
-# argument-hint and allowed-tools are Claude Code fields, not part of the Agent Skills spec.
+argument-hint: "[--fix] [two-ways] [class or path]"
 allowed-tools:
   - Bash(python3 ${CLAUDE_SKILL_DIR}/scripts/scan.py *)
 ---
 
 # stamp-out
 
-Code gets copied, so one bad example becomes twenty. This skill finds the **class** behind the copies, removes it whole, and leaves a **lock**: a check that fails when the class comes back.
+Code gets copied, so one bad example becomes twenty. Find the **class** behind the copies, remove it whole, and leave a **lock**: a check that fails when it comes back.
 
-A **candidate** is a place the script points at. A **finding** is a candidate that survived the four proofs in step 4. Only findings reach the user.
+A **candidate** is a place to look. A **finding** is a candidate with a number measured in this run. The **ledger** is the script's record of each candidate, its verdict and its proof.
 
-`S="python3 ${CLAUDE_SKILL_DIR}/scripts/scan.py"`; `$S --help` lists the commands. It reads the repo and writes only to its own cache folder. Run it from the repo, or pass `--root`.
+`S="python3 ${CLAUDE_SKILL_DIR}/scripts/scan.py"`. Run it from the repo.
 
-Without `--fix`, stop after the report (step 5) and fix the classes the user approves. With `--fix`, go on to step 6 for every class that has a finding. A class name or a path in the arguments narrows every step to it.
+Without `--fix`, stop after the report. A class or a path in the arguments narrows every step. Dead code belongs to `/prune-dead` and general slowness to `/go-faster`: the user starts those, so name them in the report when what you saw belongs there.
 
-| Class | Read when it has candidates |
-|---|---|
-| `n-plus-one`: a query per item, also inside `Promise.all`; columns computed on rows OFFSET skips | `references/n-plus-one.md` |
-| `indexes`: missing, surplus, or hidden by the way the query is written | `references/indexes.md` |
-| `cache`: same read repeated, or cached with no invalidation | `references/cache.md` |
-| `images`: eager below the first screen, lazy on the LCP image, no size | `references/images.md` |
-| `optimistic-ui`: no rollback, on an irreversible action, or missing where it is safe | `references/optimistic-ui.md` |
-| `two-ways`: two ways to do one thing, and old code that still serves as the example | `references/two-ways.md` |
+## 1. Rules
 
-Dead code belongs to `/prune-dead` and general slowness to `/go-faster`. The user starts those; name them in the report when what you saw belongs there.
+Run `$S inventory`: it opens a new ledger and names the references for this stack. Read those in full. Then read the agent rules, the lint config, the ratchets and the decisions it lists, and write down what the repo already locks and every exception it decided.
 
-## 1. Rules first
+An exception with a technical reason a command can test ("the composite index serves it", "the table is small") is a `recheck`. Any other decided exception stands.
 
-Run `$S inventory`. Read the agent rules, the lint config, the ratchets and the decision that covers each class. Done when you can list, per class, what the repo already forbids or checks, and every exception it already decided. A class that is already locked is out of the scan; a decided exception is never a finding.
+## 2. Collect
 
-## 2. Scan
+- `$S code`, and `$S spread` for what arrived and what left in the last 90 days.
+- `$S db` with `DATABASE_URL` on a **local** database whose schema matches the checkout, passed the way the repo passes secrets. Reading production needs the user's request in this session.
+- The linters the references name.
+- By reading: the hottest routes, from the page down to the queries, with the reference open. This is where the same read twice in a request, front-end problems and idioms the script does not know turn up. When a local copy of the application runs, `$S live` counts them instead.
 
-Run `$S hotspots`, `$S code` and `$S spread`. With Postgres, run `$S db` against a **local** database whose schema matches the checkout (`DATABASE_URL`, passed the way the repo passes secrets). Reading production needs the user's request in this session. For SQLite or MySQL, answer the same questions by hand from its own catalog.
+What you find by hand gets an id of its own, `x1`, `x2`, recorded with `judge` as `x1 | finding | file:line, what is wrong`. Done when every class has a count, zero included, and you noted what you did not exercise.
 
-`spread` tells a pattern that is growing from an old one that stopped; growth ranks first. When the repo has a language the script does not parse, or an idiom it cannot know (a home-made query helper, a wrapper for images), write one ast-grep or ripgrep search per class and add its hits by hand. Done when every class has a candidate count, zero included.
+## 3. Judge
 
-## 3. Judge the candidates
+Run `$S batch`. It leaves the catalog facts out, since those need a measurement and no opinion. Up to 40 causes, judge them yourself. Above that, give each file to one agent that does not edit code, Sonnet at low effort, in parallel, at most 4. Each gets the batch path, the repo path, the paths of the references, the exceptions from step 1, and this brief, with the command written out in full:
 
-Up to about 40 candidates, judge them yourself. Above that, run `$S batch` and give each file it prints to one read-only agent, all in parallel. The cap is 4 agents; raise it only when the user asks. Use Sonnet at low effort, in a read-only agent type when there is one: it found what Opus found on the index and query classes at a third of the cost, and what it misses is short duplicates. Keep `batch` split by class, its default.
-
-Each agent gets the batch path, the repo path, the path of the reference file for each class in its batch, the exceptions from step 1, and this brief:
-
-> Judge each candidate in the batch. Open the code only where the snippet does not settle it. Return one line per candidate, every id present: `id | finding, exception or wrong | reason, in 15 words | what to measure`. `exception`: the pattern is there and is right here, by the "Leave alone" list or a rule of the repo. `wrong`: the script misread the code. Stay inside the batch.
-
-Done when every id in the batches has a verdict. Keep the `NOT JUDGED` line for the report.
+> Judge every id in the batch. Open the code, including every read and write the evidence lists. Send the verdicts with `$S judge --batch N <<'EOF'`, one per line: `id | finding, recheck, exception or wrong | reason, in 15 words`. `exception`: the pattern is there and is right here, by the reference or a repo rule. `recheck`: an exception whose technical reason a measurement can test. `wrong`: the script misread the code. One verdict covers the places listed under the same cause; only a place where the fix would be wrong gets its own line. Done when the command reports nothing missing. Answer with the count only.
 
 ## 4. Prove
 
-Group what is left by class and cause: ten files calling one bad helper are one finding with ten places. Open the code of every finding yourself; the agent's verdict is a lead. A finding needs all four:
+Run `$S report --exceptions`. It lists what the judges excused and what is still open. Reopen, with `judge`, any excuse that names no reference entry, repo rule or fact you can see in the code. Then open the code of each open one, measure it by the "Proof" section of its reference, and settle it with `$S close ID,ID STATE "note"`:
 
-1. **Place**: file and line of each occurrence.
-2. **Count**: how many, and how it moved in `spread`.
-3. **Measured cost**: a number you produced in this run, by the "Proof" section of the class, for each place you name. A before and after counts only when both return the same rows, checked over every value in the data and not a sample; a fix that loses rows is not a fix. For surplus or duplicate code the count is the cost.
-4. **Not an exception**: the "Leave alone" entry or repo rule you checked, and why it does not apply.
+- `proved`: the cost, as a number. For a rewritten query, before -> after and `keys N/M`: out of all the real keys, on how many both versions returned the same rows. N has to equal M. For a surplus index, its size and how many plans use it.
+- `owner`: a real cost against a real benefit, both measured. The user decides.
+- `dropped`: the measurement that refutes it.
+- `unproven`: what is missing to measure it.
 
-A candidate that misses one is listed as unproven, with what is missing. A measured difference inside the noise is not a cost.
+Places under one cause are fixed together, so measure each, pass all their ids, and name in the note any place that gets worse. Three rules keep the number honest:
+
+- Measure the whole statement as a screen or a job sends it, permission filter included, at a size seen in the data, and name that screen or job. One predicate measured alone proves nothing, and neither does a helper only a test tool calls.
+- The fix is the exact query you compared. A condition it carries goes into the note and the report word for word: "filter by the clients of every version" and "filter by client" return different rows.
+- A difference inside the noise is not a cost, and an argument settles nothing.
 
 ## 5. Report
 
-In the user's language, findings first, ordered by cost times spread. For each: the four proofs, the fix in one line, the lock you would add. Then the exceptions worth knowing, the unproven, the `NOT JUDGED` line, and the classes with zero. Without `--fix`, end by asking which classes to fix.
+Done when `$S report` prints the table instead of open ids. In the user's language: the findings by cost, grouped by class, each with places, number, the fix in one line and the lock; what the user has to decide; the rechecked exceptions, with the size at which each stops holding; then the unproven, what was not judged and what was not exercised. Every row of the table appears. Without `--fix`, end by asking which classes to fix.
 
-## 6. Fix, one class per PR
+## 6. Fix and lock, one class per PR
 
-For each class: record the "before" number, fix every place, delete the old way together with the helper, the docs and the examples that taught it, then record "after" with the same command. Behaviour stays the same, and the tests near each place prove it. Follow the repo's own branch, commit and PR rules. A place that got no better in the measurement goes back to how it was, and the PR says so.
+Fix every place and delete the old way, with the helper, docs and examples that taught it. Measure again with the same command; a place that did not improve goes back to how it was, and the PR says so. Tests near each place prove the behaviour is the same. Follow the repo's own branch, commit and PR rules.
 
-## 7. Lock
-
-Read `references/locks.md`. Done when the lock fails on a real past error of this repo, taken from git history, passes on the fixed tree, and runs where the repo's other checks run. The lock ships in the same PR as the fix.
+Read `references/locks.md`. Done when the lock fails on a real past error of this repo, passes on the fixed tree, runs where the other checks run, and ships in the same PR.

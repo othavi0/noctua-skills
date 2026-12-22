@@ -96,17 +96,19 @@ container and every gate the local pipeline checks that the container cannot see
 so the next patch does not pass there and fail here. Linux, an API key, `curl` and `jq`.
 
 **[stamp-out](./skills/engineering/stamp-out/SKILL.md)** exists because agents copy
-what they find, so one bad example becomes twenty. It looks for six classes that
-spread: a query per item, wrong indexes, bad caching, images that load at the
-wrong time, optimistic UI with no way back, and two ways of doing the same thing.
-A Python script with no dependencies does the finding: `ast-grep` reads the
-structure of TypeScript, JavaScript, Python and Rust, a small call graph tells
-which loops reach a query, and one SQL statement reads the Postgres catalog. Cheap
-read-only agents judge only those candidates, at most four of them, and the main
-session measures what is left before it calls anything a finding. By default it
-stops at the report; `--fix` removes one class per PR and adds a lock, which has
-to fail on a real past error. I tested it blind on a project whose audit I already
-had, with and without the skill; the numbers are in the PR that added it. Needs
+what they find, so one bad example becomes twenty. It looks for slow patterns that
+spread, in any repo: a query per item, wrong indexes, bad caching, work that waits
+for no reason, images and pages that load badly, optimistic UI with no way back.
+The knowledge is split by stack (Postgres, TypeScript, Next, web UI, Python, Rust)
+and only the files for the stack at hand are read. A Python script with no
+dependencies finds the candidates: `ast-grep` reads the structure of the code, a
+small call graph tells which loops reach a query, one SQL statement reads the
+Postgres catalog, and `live` counts the queries a page really ran from an
+`auto_explain` log. At most four cheap agents judge what a script cannot decide.
+A ledger holds every candidate until it has a measurement, and the report refuses
+to close while one is open. By default it stops there; `--fix` removes one class
+per PR and adds a lock, which has to fail on a real past error. Looking for two
+ways of doing the same thing is there too, when you ask for `two-ways`. Needs
 Python 3.9 or later, `git` and `ast-grep`, plus `psql` for the database part.
 
 ## Writing

@@ -14,7 +14,7 @@ A lock makes the class impossible or loud. Take the highest rung that fits.
 1. Find a real past error: the file as it was before your fix, or an older commit that added a case (`git log -S'<pattern>' --oneline`).
 2. Put that version in a scratch worktree (`git show REV:path`) and run the lock. It has to fail, on the right line.
 3. Run it on the fixed tree. It has to pass.
-4. Run it over the whole repo and read every hit. A lock that flags legitimate code gets switched off, so narrow it or name the exceptions, each with its reason.
+4. Run it over the whole repo and read every hit. A lock that flags legitimate code gets switched off, so narrow it or name the exceptions, each with its reason and the condition that ends it.
 
 The message says what to do instead, with the name of the right function. Wire it where the other checks run, and keep the rule in one place: the check, with at most one line in the agent rules pointing to the right way.
 

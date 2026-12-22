@@ -5,13 +5,20 @@ Sem versionamento por tag ainda, este arquivo acompanha o `main`.
 
 ## [Unreleased]
 
-- `stamp-out`: skill nova, só por `/stamp-out`, que acha padrões ruins que se
+- `stamp-out`: skill nova, só por `/stamp-out`, que acha padrões lentos que se
   espalham num repo, prova cada um e para no relatório; com `--fix`, corrige uma
   classe por PR e deixa uma trava que reprova um erro real do passado. O
   `scripts/scan.py` acha os candidatos em TypeScript, JavaScript, Python e Rust
   pelo `ast-grep` e no catálogo do Postgres, e divide o que sobra em lotes para no
-  máximo 4 agentes de leitura. Seis classes, um arquivo de referência para cada,
-  mais o `references/locks.md`. O teste roda no CI com um Postgres.
+  máximo 4 agentes de leitura. O teste roda no CI com um Postgres.
+
+- `stamp-out`: as referências passam a ser por pilha (`postgres`, `typescript`,
+  `next`, `web-ui`, `python`, `rust`), e o `inventory` diz quais ler. Um
+  livro-caixa (`judge`, `close`, `report`) guarda cada candidato até ele ter uma
+  medida, e o relatório não fecha com um em aberto. O `live` conta as consultas de
+  uma página pelo log do `auto_explain`. Índice coberto agora compara classe de
+  operador, direção, `INCLUDE` e nulos; consulta reescrita só passa com as mesmas
+  linhas em todas as chaves. Dois jeitos de fazer a mesma coisa só com `two-ways`.
 
 - `browse-up`: comando `up [PORT] [--no-login]` no `dev-up.cjs`, que sobe o
   servidor e faz o login numa chamada, a partir do perfil do repo. Para na
