@@ -5,6 +5,14 @@ Sem versionamento por tag ainda, este arquivo acompanha o `main`.
 
 ## [Unreleased]
 
+- `nuvem`: build e E2E passam a rodar numa sessão do Claude Code na nuvem, que tem
+  cerca de 16 GB e clona a branch do GitHub. O `scripts/cloud.sh` abre a sessão
+  (`open`), manda a rodada seguinte (`say`) e recusa commit que não está no GitHub.
+  O Managed Agents vira a opção para tarefa que cabe em 8 GB e é paga pelo crédito,
+  em `references/managed-agents.md`, agora com o Sonnet 5.6. `setup-script.md` diz
+  como escrever o comando que prepara a máquina. Saem a receita de Chromium por link
+  simbólico e a menção ao Claude in Chrome. O `wait` lê a cada 30 s, e não 120.
+
 - `stamp-out`: skill nova, só por `/stamp-out`, que acha padrões lentos que se
   espalham num repo, prova cada um e para no relatório; com `--fix`, corrige uma
   classe por PR e deixa uma trava que reprova um erro real do passado. O

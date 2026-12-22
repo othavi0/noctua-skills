@@ -85,15 +85,19 @@ Hyprland desktop, with `agent-desktop`, `cage`, `wtype` and `grim`.
 
 **[nuvem](./skills/engineering/nuvem/SKILL.md)** exists because a build, an E2E
 run and a before-and-after measurement do not fit on a laptop that is also running
-everything else. It sends the task to a Claude Managed Agents session paid by the
-monthly API credit, waits, fetches the patch and brings it back to review and
-deliver through your normal flow. The credit is a hard ceiling: before opening a
-session, the script adds what this month's sessions spent and the full cap of the
-ones still running, and refuses when the new cap does not fit under the credit and
-the Console spend limit. If it cannot read the spend, it refuses too. Per-repo
-notes in `~/.config/nuvem/` record how to get each project running in a bare
-container and every gate the local pipeline checks that the container cannot see,
-so the next patch does not pass there and fail here. Linux, an API key, `curl` and `jq`.
+everything else. It picks between two clouds. A Claude Code cloud session has about
+16 GB, clones the pushed branch and spends the plan's limits: a small script opens
+it from the terminal, refuses a commit GitHub does not have, and sends the next
+round to the same session, so a fix made here runs there without a new setup. The
+repo keeps the one command that prepares the machine, and the skill says how to
+write it. A Claude Managed Agents session has up to 8 GB, takes a `git bundle` and
+returns a patch, paid by the monthly API credit. There the credit is a hard ceiling:
+the script adds what this month's sessions spent and the full cap of the ones still
+running, and refuses when the new cap does not fit under the credit and the Console
+spend limit, or when it cannot read the spend. Environments and per-repo notes live
+in `~/.config/nuvem/`. Linux, `git`, `jq` and `script` (util-linux); reading a
+cloud session needs the `claude-code-remote` MCP server, and Managed Agents needs an
+API key and `curl`.
 
 **[stamp-out](./skills/engineering/stamp-out/SKILL.md)** exists because agents copy
 what they find, so one bad example becomes twenty. It looks for slow patterns that

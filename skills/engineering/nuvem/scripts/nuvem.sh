@@ -22,7 +22,6 @@ key() {
   if [ -n "${ANTHROPIC_API_KEY:-}" ]; then printf '%s' "$ANTHROPIC_API_KEY"; else cat "$KEY_FILE"; fi
 }
 # The key reaches curl on stdin (printf is a builtin), never in argv.
-# No files-api beta: the Files API is GA, and on 24/11 every GET here gave the same code with and without it.
 call() {
   local method="$1" path="$2"
   shift 2
@@ -192,7 +191,7 @@ wait)
       errors=$((errors + 1))
       [ "$errors" -lt 5 ] || die "the API returned no known status 5 times in a row; the session may still be live"
     fi
-    sleep 120
+    sleep 30
   done
   "$0" status "$name"
   call GET "/sessions/$(sid)/events?beta=true&limit=5&order=desc" | jq -r '.data[] | select(.type|test("error|idle")) | "\(.type) \(.stop_reason // .error // "" | tostring)"'

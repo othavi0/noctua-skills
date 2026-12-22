@@ -1,0 +1,26 @@
+name: nuvem
+
+on:
+  pull_request:
+    paths:
+      - skills/engineering/nuvem/**
+      - .github/workflows/nuvem.yml
+  push:
+    branches: [main]
+    paths:
+      - skills/engineering/nuvem/**
+      - .github/workflows/nuvem.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  scripts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - run: shellcheck skills/engineering/nuvem/scripts/*.sh skills/engineering/nuvem/evals/*.sh
+      - run: bash skills/engineering/nuvem/evals/cloud-script.test.sh
+      - run: bash skills/engineering/nuvem/evals/nuvem-script.test.sh
