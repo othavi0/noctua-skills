@@ -1,0 +1,41 @@
+name: stamp-out
+
+on:
+  pull_request:
+    paths:
+      - skills/engineering/stamp-out/**
+      - .github/workflows/stamp-out.yml
+  push:
+    branches: [main]
+    paths:
+      - skills/engineering/stamp-out/**
+      - .github/workflows/stamp-out.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  script:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 2s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm install --global @ast-grep/cli@0.51.4
+      - run: python3 skills/engineering/stamp-out/evals/scan.test.py
+        env:
+          STAMP_OUT_TEST_DATABASE_URL: postgresql://postgres@localhost:5432/postgres

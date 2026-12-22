@@ -2,7 +2,7 @@
 
 [![skills.sh](https://skills.sh/b/othavi0/noctua-skills)](https://skills.sh/othavi0/noctua-skills)
 
-Five Claude Code skills I use every day, packaged to drop into any project. Each
+Six Claude Code skills I use every day, packaged to drop into any project. Each
 one started as a bug I hit twice, and gets cut the moment it stops earning its
 place.
 
@@ -28,7 +28,7 @@ Prefer to install by hand? Clone the repo and copy a skill folder into
 
 `dev-up`, `browse-up`, `agent-desktop-omarchy` and `nuvem` are model-invoked. Type them as a slash command
 (`/dev-up 3000`) or let Claude reach for them when the task fits the description.
-`humanize-pt-br` runs only when you type it.
+`humanize-pt-br` and `stamp-out` run only when you type them.
 
 ## Engineering
 
@@ -94,6 +94,20 @@ the Console spend limit. If it cannot read the spend, it refuses too. Per-repo
 notes in `~/.config/nuvem/` record how to get each project running in a bare
 container and every gate the local pipeline checks that the container cannot see,
 so the next patch does not pass there and fail here. Linux, an API key, `curl` and `jq`.
+
+**[stamp-out](./skills/engineering/stamp-out/SKILL.md)** exists because agents copy
+what they find, so one bad example becomes twenty. It looks for six classes that
+spread: a query per item, wrong indexes, bad caching, images that load at the
+wrong time, optimistic UI with no way back, and two ways of doing the same thing.
+A Python script with no dependencies does the finding: `ast-grep` reads the
+structure of TypeScript, JavaScript, Python and Rust, a small call graph tells
+which loops reach a query, and one SQL statement reads the Postgres catalog. Cheap
+read-only agents judge only those candidates, at most four of them, and the main
+session measures what is left before it calls anything a finding. By default it
+stops at the report; `--fix` removes one class per PR and adds a lock, which has
+to fail on a real past error. I tested it blind on a project whose audit I already
+had, with and without the skill; the numbers are in the PR that added it. Needs
+Python 3.9 or later, `git` and `ast-grep`, plus `psql` for the database part.
 
 ## Writing
 
