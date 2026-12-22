@@ -91,7 +91,9 @@ A 200, or a 307 to the login route, means the server is fine.
   group, and `stop PORT2` when done.
 - `Another extension's popup (a password manager, maybe) is covering the page` → a browser popup
   holds the tab, and calls on it fail until it goes. Log in with `login`, as
-  [`login.md`](login.md) says, which raises no save-password popup. For any other popup, call
+  [`login.md`](login.md) says, which raises no save-password popup. A popup that came from the focus
+  on a field: close the tab, open it again with [`SKILL.md`](../SKILL.md) step 3.1, and set that
+  field with `evaluate`. `Escape` does not close it. For any other popup, call
   `handoff("close the popup over the page")` once. Do not retry the tab in a loop.
 - `net::ERR_CONNECTION_REFUSED` on `page.goto` → the server is down. `owner PORT` and
   `logs PORT`.
