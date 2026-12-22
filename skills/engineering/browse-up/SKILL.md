@@ -4,7 +4,7 @@ description: >-
   Starts this project's dev server on one port as a background service and opens a tab on it in
   the user's own browser through Browse (the `browse` MCP server), logged in as a test user. Use for
   `/browse-up [port]`, or when asked to start, restart, open or watch this project's dev server
-  with Browse. Not for Claude in Chrome (dev-up) or headless testing (agent-browser).
+  with Browse. Not for headless testing.
 # argument-hint, allowed-tools and hooks are Claude Code fields, not part of the Agent Skills spec.
 # Drop them before uploading this folder to claude.ai or the Skills API.
 argument-hint: "[port]"
@@ -59,19 +59,7 @@ One dev server on one **port**, and one **tab** on that port. The port is the ke
 PowerShell alike. Type that whole path on every call, from the checkout this session works in. A
 path held in a variable or inside `eval` misses `allowed-tools`, and a worktree session refuses it.
 
-On Windows the script needs Node 20 or later and nothing else:
-
-- The service is a supervisor process, not a systemd unit. It restarts a failed server the same
-  way, but it has no memory cap: `--mem` and `--swap` do nothing, and `stop` ends the server's
-  process tree at once instead of sending Ctrl-C first.
-- Windows shows no other process's directory, so `owner` prints `cwd=?` and `mine=no` for a
-  server this skill did not start. Treat it as foreign.
-- The dev command runs in Git Bash when Git for Windows is installed. Without it, leading
-  `NAME=value` words go to the environment and the rest runs in `cmd.exe`, so
-  `BETTER_AUTH_URL=http://PORT.localhost:PORT next dev -p PORT` works in both.
-- Without Git Bash, Claude Code runs commands in PowerShell. `allowed-tools` lists the PowerShell
-  form too, but the first call may still ask for permission once. A skill path with a space needs
-  quotes: `node "C:\Users\Ana Lima\.claude\skills\browse-up\scripts\dev-up.cjs" owner 3000`.
+On Windows, read [`references/windows.md`](references/windows.md) before the first command.
 
 Two things outlive the run, so the next one starts from them:
 
@@ -180,15 +168,24 @@ on another port included. A `pkill -f` by name kills this shell too.
 
    ```js
    await pageConsole.start();
+   await network.start();
    await page.reload();
+   await page.waitForTimeout(1500);
    const errors = (await pageConsole.read({ errorsOnly: true })).entries.map((e) => e.text);
    await pageConsole.stop();
+   const failed = (await network.stop()).exchanges
+     .filter((x) => x.response?.status >= 400)
+     .map((x) => `${x.request.method} ${x.request.url} ${x.response.status}`);
    const user = await page.evaluate(async () => {
      const r = await fetch("/api/auth/get-session");
      return r.ok ? (await r.json())?.user?.username ?? null : null;
    });
-   return { url: page.url(), title: await page.title(), errors, user };
+   return { url: page.url(), title: await page.title(), errors, failed, user };
    ```
+
+   Keep the 1.5 s wait: the page's own fetches and effects fail after the load, and without the wait
+   an error 0.3 s late read as a clean page (6 of 6). `failed` names the request behind a "Failed to
+   load resource" line.
 
    Take the fetch path and the field from the profile's `session` line. Without one, leave
    `user` out.
@@ -227,17 +224,12 @@ the server is down. That covers a normal run with no watcher. Read `logs PORT` y
 action in the tab fails.
 
 Arm a watcher only when the user asks to watch the log, or tests in the tab by hand while you
-wait. Load `Monitor` and `TaskStop` with `ToolSearch "select:Monitor,TaskStop"`, then arm one
-Monitor: command `node ${CLAUDE_SKILL_DIR}/scripts/dev-up.cjs watch PORT`, description
-`errors on port PORT`, `timeout_ms: 1800000`. Then `state PORT set watcher_task=<id from the
-Monitor's return>`.
+wait: [`references/watcher.md`](references/watcher.md).
 
 - A real error → report it. A one-off blip (DNS, one failed external call, a deprecation
   warning) → ignore it.
 - A line that keeps coming and changes nothing the user sees → `state PORT exclude '<literal text
-  from the line>'`. With a watcher armed, `TaskStop` it and arm it again.
-- The Monitor expires after 30 minutes. Let it lapse. That wake-up turn repeats the action that
-  waits on the user, or the last result the user has not seen, and nothing about the watcher.
+  from the line>'`.
 - Before you or a subagent edits served code, installs dependencies or runs a migration:
   `state PORT pause`, and `TaskStop` an armed watcher. `state PORT resume` when typecheck or
   tests are green.
@@ -254,35 +246,30 @@ got wrong:
 - An `execute` that failed partway through a submit may have sent it. Read `page.url()` or a
   `snapshot()` before you repeat it, never blind.
 - Return compact objects (a URL, a status, a few fields), never a page dump.
-- Put dependent steps in one `execute`, and wait on a condition between them: `page.waitForURL`,
-  `page.waitForSelector`, `page.waitForLoadState`. A fixed sleep after a submit acts on the old
-  page.
-- Click through `ref("e12")` from `snapshot()`, or `page.getByRole`. `snapshot()` stops at 80
-  items: pass `{ find: "text" }` or `{ within: "selector" }` for the rest.
-- Check a layout by measuring it, in one `execute`:
+- Put dependent steps in one `execute`, press keys instead of clicking, and wait for what the action
+  changes on the page:
 
   ```js
-  await browse.emulate({ viewport: { width: 390, height: 844 } });
-  await page.goto("http://PORT.localhost:PORT/<route>", { timeout: 60000 });
-  const overflow = await page.evaluate(() => {
-    const w = document.documentElement.clientWidth;
-    const out = (r) => r.right > w + 1 || r.left < -1;
-    return [...document.querySelectorAll("body *")]
-      .filter((e) => out(e.getBoundingClientRect()))
-      .slice(0, 10)
-      .map((e) => e.tagName + "." + e.className);
-  });
-  const shot = overflow.length ? await page.screenshot({ fullPage: true }) : null;
-  await browse.emulate({ viewport: "reset" });
-  await page.reload();
-  return { overflow, shot };
+  await page.getByLabel("Email").evaluate((e, v) => {
+    e.value = v;
+    e.dispatchEvent(new Event("input", { bubbles: true }));
+  }, "ana@example.com");
+  await page.getByRole("button", { name: "Save" }).press("Enter");
+  await page.getByText("Saved").waitFor({ timeout: 10000 });
   ```
 
-  Take the screenshot without overflow too when the user asked to see the page. The reset takes
-  effect on the reload. A full-page capture draws `position: fixed` bars in the
-  middle of the image and leaves content that fades in on scroll faint: judge the layout by the
-  measurement. A child of a container that scrolls sideways on purpose is not overflow. One viewport screenshot has passed a
-  broken layout before.
+  - `press("Enter")` on a button or link, and `press("Space")` on a checkbox, take about 0.16 s.
+    `click()` moves the pointer like a person and takes about 1.2 s. Use `click()` when `press` says
+    that the element did not take focus, or when the pointer itself is under test.
+  - `fill` is fast in a plain field. In an email, login or code field it types key by key (about
+    2.4 s), and the focus can open a password manager's popup that blocks the tab. Set the value
+    there with `evaluate`, as above, unless the typing itself is under test.
+  - Wait with `waitFor`, `page.waitForURL` or `page.waitForFunction`. `page.waitForTimeout` belongs
+    in the smoke only: anywhere else it wastes the time or acts on the old page.
+- Find the control with `ref("e12")` from `snapshot()`, or `page.getByRole`. `snapshot()` stops at 80
+  items: pass `{ find: "text" }` or `{ within: "selector" }` for the rest.
+- Judge a layout by measuring it, never by one viewport screenshot:
+  [`references/layout.md`](references/layout.md).
 - The hook and the watcher see the server log only. Client errors stay in the browser: run the
   smoke script again when a screen looks broken or an action fails.
 - The first visit to a route compiles it. Give that `page.goto` a `timeout` of 60000.

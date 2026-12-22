@@ -5,6 +5,14 @@ Sem versionamento por tag ainda, este arquivo acompanha o `main`.
 
 ## [Unreleased]
 
+- `browse-up`: a checagem da tela espera 1,5 s depois do reload e lista as
+  respostas 4xx e 5xx com método e endereço. Antes, um erro 0,3 s depois do
+  carregamento saía como tela limpa. O exemplo de ação na aba usa
+  `press("Enter")` (0,16 s, contra 1,2 s do `click()`), preenche campo de
+  email por `evaluate` (0,13 s, contra 2,4 s do `fill`) e espera pelo que
+  muda na página. Windows, medida de layout e vigia do log
+  saem do `SKILL.md` para `references/`.
+
 - `dev-up`: comando `plan [PORT]` no `dev-up.sh`, que imprime numa chamada a
   porta, o grupo, o dono da porta e o perfil do repo; o SKILL.md começa por
   ele e usa as linhas `app_dir`, `dev`, `login`, `session`, `users` e

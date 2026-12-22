@@ -79,7 +79,7 @@ The only use of the secret file. Take the selectors from a `snapshot()` first.
    await files.write("browse-up-PORT.secret", "");
    await page.getByLabel("<user field>").fill("<user>");
    await page.getByLabel("<password field>").fill(secret);
-   await page.getByRole("button", { name: "<submit>" }).click();
+   await page.getByRole("button", { name: "<submit>" }).press("Enter");
    await page.waitForURL((u) => !/login|auth|sign-in|entrar|acesso/.test(String(u)), { timeout: 15000 });
    return { url: page.url(), title: await page.title() };
    ```
