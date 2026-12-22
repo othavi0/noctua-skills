@@ -107,7 +107,7 @@ read the page again: it has changed.
 - The tab logs out by itself, or shows another port's user → the app runs on plain `localhost`.
   Restart on `http://PORT.localhost:PORT`, as [`SKILL.md`](../SKILL.md) says.
 - `LOGIN_FAILED http=403`, or a form sign-in answers 403 `Invalid origin` → the auth origin
-  variable still names another port. Apply the `warn pinned port` prefix from step 2.2 and
+  variable still names another port. Apply the `warn pinned port` prefix from [`by-hand.md`](by-hand.md) step 2.2 and
   Restart.
 - OAuth returns to the production domain → copy the `?code=...` from that URL onto
   `http://PORT.localhost:PORT/<callback route>?code=...` in the same tab. The code works once and

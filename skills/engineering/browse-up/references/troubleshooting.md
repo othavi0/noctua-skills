@@ -40,7 +40,7 @@ fails.
   stop without logging an error. Compare the mtime of the generated CSS with the source.
 - An edited `.env` changes nothing. `serve` copies the launching shell's environment, which a
   version manager (mise, asdf, direnv) may have loaded with old values. Source the file in the
-  launch command as [`SKILL.md`](../SKILL.md) step 2.4 says, and Restart.
+  launch command, as "Restart" in [`SKILL.md`](../SKILL.md) says.
 - Login trouble → [`login.md`](login.md).
 
 ## The server went down

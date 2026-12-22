@@ -5,6 +5,13 @@ Sem versionamento por tag ainda, este arquivo acompanha o `main`.
 
 ## [Unreleased]
 
+- `browse-up`: comando `up [PORT] [--no-login]` no `dev-up.cjs`, que sobe o
+  servidor e faz o login numa chamada, a partir do perfil do repo. Para na
+  primeira etapa que pede decisão e imprime a linha dela por último; não roda
+  o `prepare` do perfil. O `preflight` deixa de pedir lockfile quando
+  `node_modules` já existe. Os passos manuais vão
+  para `references/by-hand.md`, e o `SKILL.md` cai de 16,9 mil para 13,8 mil bytes.
+
 - `browse-up`: a checagem da tela espera 1,5 s depois do reload e lista as
   respostas 4xx e 5xx com método e endereço. Antes, um erro 0,3 s depois do
   carregamento saía como tela limpa. O exemplo de ação na aba usa
