@@ -4,24 +4,26 @@
 Needs: python 3.9+, git, ast-grep (https://ast-grep.github.io). The db command needs psql and DATABASE_URL.
 Reads the repository; writes only to --out.
 
+  scan.py status               stack, size and the last report; changes nothing
   scan.py inventory            start a run: stack, references to read, rules, lints, baselines and CI already in the repo
   scan.py code [--two-ways]    structural candidates, one line per signal, details in --out
   scan.py db                   Postgres catalog candidates crossed with the code
   scan.py live < LOG           statements in an auto_explain JSON log: runs, identical repeats, plans
   scan.py spread               each code signal now against --since: what arrived and what left
-  scan.py batch [--size 30] [--agents 4] [--only SIGNAL,...] [--one-off]
+  scan.py batch [--size 30] [--agents 4] [--only SIGNAL or CLASS,...] [--path REGEX] [--one-off]
                                one file per judge, hottest causes first
   scan.py judge < VERDICTS     record `id | finding, recheck, exception or wrong | reason`, one per line
   scan.py close ID,... STATE NOTE
-                               settle findings: proved, owner, dropped or unproven, with the number that shows it
-  scan.py report [--exceptions]
+                               settle findings: proved, owner, dropped, unproven or fixed, with the number that shows it
+  scan.py report [--exceptions] [--save < TEXT]
                                the table of every settled candidate; fails while one is open. --exceptions
-                               also lists what the judges excused, with the reason
+                               also lists what the judges excused, with the reason. --save keeps the
+                               written report beside the ledger
 
 Common: --root DIR (default .), --since 90.days, --out DIR (default: a folder in the system cache),
 --exclude REGEX (repeatable).
 """
-import argparse, collections, hashlib, json, os, re, shutil, subprocess, sys, tempfile, urllib.parse
+import argparse, collections, datetime, hashlib, json, os, re, shutil, subprocess, sys, tempfile, urllib.parse
 
 EXT = {".ts": "ts", ".mts": "ts", ".cts": "ts", ".tsx": "tsx", ".js": "js", ".mjs": "js", ".cjs": "js",
        ".jsx": "js", ".py": "py", ".rs": "rs"}
@@ -1035,13 +1037,31 @@ def summary(items, path, per=3):
     print(f"\n{len(items)} candidates in {path}. A candidate is a place to look, not a finding.")
 
 
-def inventory(repo):
+def stack_of(repo):
     deps = "\n".join(open(os.path.join(repo.root, f), encoding="utf-8", errors="replace").read() for f in repo.all
                      if re.search(r"(^|/)(package\.json|pyproject\.toml|requirements[\w-]*\.txt|Cargo\.toml)$", f) and not SKIP.search(f))
     kinds = {fam(f) for f in repo.files}
     stack = [("postgres", repo.sql or re.search(r"\b(drizzle-orm|prisma|postgres|pg|kysely|sqlx|diesel|psycopg\d?|asyncpg|sqlalchemy|django)\b", deps, re.I)),
              ("typescript", "js" in kinds), ("next", re.search(r'"next"\s*:', deps)), ("web-ui", repo.markup), ("python", "py" in kinds), ("rust", "rs" in kinds)]
-    print("read: " + (", ".join(f"references/{name}.md" for name, hit in stack if hit) or "no reference fits this stack"))
+    return [name for name, hit in stack if hit]
+
+
+def status(repo, out):
+    """What the choice of a playbook needs, without opening a new ledger."""
+    print("stack: " + (", ".join(stack_of(repo)) or "none this script knows"))
+    pages = sum(bool(re.search(r"(^|/)page\.[jt]sx?$|(^|/)pages/.*\.([jt]sx|astro|vue)$|(^|/)routes/.*\.(svelte|[jt]sx)$|\.html$", f)) for f in repo.markup)
+    print(f"pages: {pages}, places that query: {sum(len(QUERY[fam(f)].findall(repo.src[f])) for f in repo.files if not ONE_OFF.search(f))}")
+    path = os.path.join(out, "report.md")
+    if not os.path.exists(path):
+        return print("last report: none")
+    head = next((i["head"] for i in lines(out, "code") + lines(out, "db")), "")
+    since = run(["git", "rev-list", "--count", f"{head}..HEAD"], cwd=repo.root, check=False).strip() if head else ""
+    count = collections.Counter(r[2] for r in ledger(out).values() if r[2])
+    print(f"last report: {path}, {datetime.date.fromtimestamp(os.path.getmtime(path))}, {since or 'unknown'} commits ago; " + ", ".join(f"{count[s]} {s}" for s in STATES if count[s]))
+
+
+def inventory(repo):
+    print("read: " + (", ".join(f"references/{name}.md" for name in stack_of(repo)) or "no reference fits this stack"))
     quiet = collections.defaultdict(list)
     for f in repo.files:
         for m in re.finditer(r"(?:disable|ignore|allow|noqa)[^\n]*?\b(no-await-in-loop|no-img-element|exhaustive-deps|await_holding_lock|large_futures|ASYNC\d+)", repo.raw[f]):
@@ -1090,7 +1110,7 @@ def spread(root, since, exclude, now):
 
 
 FACTS = {"index-covered-by-another", "invalid-index", "fk-without-index"}
-STATES = ("proved", "owner", "dropped", "unproven")
+STATES = ("proved", "owner", "dropped", "unproven", "fixed")
 
 
 def candidates(out):
@@ -1104,11 +1124,13 @@ def candidates(out):
     return {i["id"]: i for i in items}, {x: group for group in causes.values() for x in group}
 
 
-def batch(out, size, agents, only, one_off):
+def batch(out, size, agents, only, path, one_off):
     by_id, together = candidates(out)
     if not by_id:
         die("no candidates yet; run code or db first, with the same --out")
-    items = [i for i in order(by_id.values()) if not only or i["signal"] in only or i["class"] in only]
+    items = [i for i in order(by_id.values()) if (not only or i["signal"] in only or i["class"] in only) and re.search(path, i["file"])]
+    if not items:
+        die("no candidate fits --only and --path; what you found by hand goes straight to judge, as x1")
     facts = [i["id"] for i in items if i["signal"] in FACTS]
     skipped = [] if one_off else [i for i in items if i["one_off"]]
     queues, seen = collections.defaultdict(collections.deque), set()
@@ -1231,7 +1253,7 @@ def close(out, ids, state, note):
             die(f"no such candidate: {lead}")
         i = by_id.get(lead, {})
         query = i.get("class") in ("n-plus-one", "indexes") and not re.match(r"index-|invalid-|fk-", i["signal"])
-        if state == "proved" and query and "new index" not in note and not re.search(r"\bkeys ([1-9]\d*)/\1\b", note):
+        if state in ("proved", "fixed") and query and "new index" not in note and not re.search(r"\bkeys ([1-9]\d*)/\1\b", note):
             die(f"{lead}: say on how many of all the real keys the old and the new query returned the same rows, as in `keys 5120/5120`, since a sample hides the key that breaks; or `new index` when the query stays as it is")
         rows.append({"id": lead, "state": state, "note": note})
     record(out, rows)
@@ -1305,7 +1327,7 @@ def live(text, top):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("command", choices="inventory code db live spread batch judge close report".split())
+    p.add_argument("command", choices="status inventory code db live spread batch judge close report".split())
     p.add_argument("args", nargs="*")
     p.add_argument("--root", default=".")
     p.add_argument("--since", default="90.days")
@@ -1320,6 +1342,8 @@ def main():
     p.add_argument("--one-off", action="store_true")
     p.add_argument("--exceptions", action="store_true")
     p.add_argument("--only", default="")
+    p.add_argument("--path", default="")
+    p.add_argument("--save", action="store_true")
     a = p.parse_args()
     if a.command == "live":
         return live(sys.stdin.read(), a.top)
@@ -1327,17 +1351,27 @@ def main():
     cache_home = os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")
     out = a.out or os.path.join(cache_home, "stamp-out", os.path.basename(root) + "-" + hashlib.sha1(root.encode()).hexdigest()[:6])
     if a.command == "batch":
-        return batch(out, a.size, a.agents, set(filter(None, a.only.split(","))), a.one_off)
+        return batch(out, a.size, a.agents, set(filter(None, a.only.split(","))), a.path, a.one_off)
     if a.command == "judge":
         return judge(out, sys.stdin.read(), a.batch)
     if a.command == "close":
         return close(out, *a.args[:2], " ".join(a.args[2:])) if len(a.args) > 2 else die("close needs the ids, the state and a note")
     if a.command == "report":
-        return report(out, a.exceptions)
+        report(out, a.exceptions)
+        if a.save:
+            text = sys.stdin.read()
+            if len(text) < 200:
+                die("--save reads the whole written report from stdin")
+            with open(os.path.join(out, "report.md"), "w", encoding="utf-8") as fh:
+                fh.write(text)
+            print(f"saved: {os.path.join(out, 'report.md')}")
+        return
     repo, head = Repo(root, a.exclude), run(["git", "rev-parse", "--short", "HEAD"], cwd=root).strip()
-    if a.command == "inventory":
+    if a.command == "status":
+        status(repo, out)
+    elif a.command == "inventory":
         for name in os.listdir(out) if os.path.isdir(out) else ():
-            if re.match(r"(ledger|code|db)\.jsonl$|batches\.json$|batch-\d+\.md$", name):
+            if re.match(r"(ledger|code|db)\.jsonl$|report\.md$|batches\.json$|batch-\d+\.md$", name):
                 os.replace(os.path.join(out, name), os.path.join(out, "last-" + name))
                 print(f"new run: {name} is now last-{name}")
         inventory(repo)
