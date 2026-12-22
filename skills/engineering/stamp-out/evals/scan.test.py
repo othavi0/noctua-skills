@@ -3,7 +3,7 @@
 
   python3 skills/engineering/stamp-out/evals/scan.test.py
 """
-import json, os, subprocess, sys, tempfile, unittest
+import json, os, re, subprocess, sys, tempfile, unittest
 
 SCAN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts", "scan.py")
 
@@ -342,6 +342,39 @@ class Scan(unittest.TestCase):
         self.assertNotIn("secret", self.run_scan("live", text=inlined).stdout)
         for literal in ("$$secret$$", "$tag$secret$tag$", "e'it\\\\'s secret'", "/* customer's */ 'secret'", "/* a /* b */ c's */ 'secret'"):
             self.assertNotIn("secret", self.run_scan("live", text=inlined.replace("'secret'", literal)).stdout, literal)
+
+    def test_status_finds_the_last_report_and_what_was_not_fixed(self):
+        with tempfile.TemporaryDirectory() as out:
+            def scan(*args, text=None):
+                p = subprocess.run([sys.executable, SCAN, *args, "--root", self.root, "--out", out], capture_output=True, text=True, input=text)
+                return p.stdout + p.stderr
+            self.assertIn("last report: none", scan("status"))
+            self.assertRegex(scan("status"), r"stack: .*typescript")
+            scan("code")
+            self.assertIn("no candidate fits", scan("batch", "--path", "nowhere/"))
+            scan("batch", "--path", r"src/loops\.ts", "--only", "n-plus-one")
+            with open(os.path.join(out, "batch-1.md"), encoding="utf-8") as fh:
+                text = fh.read()
+            places = [l for l in text.splitlines() if "(commits " in l]
+            self.assertTrue(places and all(l.startswith("src/loops.ts") for l in places), places)
+            ids = [l.split()[1] for l in text.splitlines() if l.startswith("## ")]
+            scan("judge", text="".join(f"{i} | finding | a query per item\n" for i in ids))
+            self.assertIn("still open", scan("report", "--save", text="r" * 300))
+            self.assertIn("last report: none", scan("status"), "a report with open findings is not saved")
+            scan("close", ",".join(ids), "proved", "50 queries for 50 items, keys 50/50")
+            self.assertIn("saved:", scan("report", "--save", text="r" * 300))
+            self.assertRegex(scan("status"), rf"report\.md, \S+, 0 commits ago; {len(ids)} proved")
+            self.assertIn("a sample hides", scan("close", ids[0], "fixed", "50 -> 1 queries"))
+            scan("close", ids[0], "fixed", "50 -> 1 queries, keys 50/50")
+            self.assertIn("1 fixed", scan("status"))
+            self.assertIn("last report: none", scan("inventory") and scan("status"), "a new run puts the old report away")
+
+    def test_every_playbook_and_reference_named_exists(self):
+        skill = os.path.dirname(os.path.dirname(os.path.abspath(SCAN)))
+        with open(os.path.join(skill, "SKILL.md"), encoding="utf-8") as fh:
+            named = set(re.findall(r"(?:playbooks|references)/[\w-]+\.md", fh.read()))
+        self.assertEqual({n for n in named if n.startswith("playbooks/")}, {f"playbooks/{f}" for f in os.listdir(os.path.join(skill, "playbooks"))})
+        self.assertEqual([n for n in named if not os.path.exists(os.path.join(skill, n))], [])
 
     def test_a_judge_writes_only_in_its_own_batch(self):
         with tempfile.TemporaryDirectory() as out:

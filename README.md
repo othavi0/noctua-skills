@@ -110,10 +110,11 @@ small call graph tells which loops reach a query, one SQL statement reads the
 Postgres catalog, and `live` counts the queries a page really ran from an
 `auto_explain` log. At most four cheap agents judge what a script cannot decide.
 A ledger holds every candidate until it has a measurement, and the report refuses
-to close while one is open. By default it stops there; `--fix` removes one class
-per PR and adds a lock, which has to fail on a real past error. Looking for two
-ways of doing the same thing is there too, when you ask for `two-ways`. Needs
-Python 3.9 or later, `git` and `ast-grep`, plus `psql` for the database part.
+to close while one is open. You say what is slow in your own words and it picks one of four playbooks: a slow
+site, a slow screen or database, a full sweep, or fixing what the last report
+found. Type nothing and it asks once. Only the last one changes code: one class per
+PR, with a lock that has to fail on a real past error. Needs Python 3.9 or later,
+`git` and `ast-grep`, plus `psql` for the database part and a browser for the site.
 
 ## Writing
 

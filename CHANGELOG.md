@@ -13,6 +13,13 @@ Sem versionamento por tag ainda, este arquivo acompanha o `main`.
   como escrever o comando que prepara a máquina. Saem a receita de Chromium por link
   simbólico e a menção ao Claude in Chrome. O `wait` lê a cada 30 s, e não 120.
 
+- `stamp-out`: quatro playbooks no lugar dos parâmetros. A pessoa diz o que está
+  lento com as palavras dela, e a skill escolhe entre site lento, tela ou banco
+  lento, varredura completa e corrigir; sem texto, faz uma pergunta só. O `status`
+  mostra a pilha e o último relatório sem mexer em nada, e o `report --save` guarda
+  o texto. Antes, corrigir numa sessão nova arquivava o relatório e media tudo de
+  novo. O `--fix` segue valendo. O `batch` ganha `--path`, e o `close`, `fixed`.
+
 - `stamp-out`: skill nova, só por `/stamp-out`, que acha padrões lentos que se
   espalham num repo, prova cada um e para no relatório; com `--fix`, corrige uma
   classe por PR e deixa uma trava que reprova um erro real do passado. O

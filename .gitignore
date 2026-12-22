@@ -1,5 +1,6 @@
 # Estado runtime do harness (não versionar)
 .claude/*.lock
+.claude/worktrees/
 
 # Artefatos de empacotamento
 *.zip
