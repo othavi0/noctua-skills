@@ -1,6 +1,6 @@
 # two-ways
 
-Two ways to do one thing means the next person, or agent, copies whichever they open first. Old code is the worst case: it is wrong and it is an example.
+Runs only when asked: `$S code --two-ways`, then `$S batch --only two-ways`.
 
 ## Signals
 
@@ -8,7 +8,7 @@ Two ways to do one thing means the next person, or agent, copies whichever they 
 - `same-name-helper`, `same-body`: near copies of a function in different files.
 - `old-way-still-used`: a symbol marked deprecated, or old by its name, that still has callers.
 
-Look also for what the script cannot see: the same screen part built from two components, two shapes of error, two ways to call the server. The hotspots are where to look.
+Look also for what the script cannot see: the same screen part built from two components, two shapes of error, two ways to call the server.
 
 ## Proof
 
@@ -20,7 +20,7 @@ Look also for what the script cannot see: the same screen part built from two co
 
 - The winner is the way the repo's rules name; without a rule, the one that is growing and tested. When the choice changes what the user sees, show the options and let them pick.
 - Move every caller in one PR, by codemod when they are many (`ast-grep run --pattern ... --rewrite ...`), and delete the loser with its tests, docs and dependency.
-- When the callers are too many for one PR, move the hotspots, then freeze the rest with a ratchet.
+- When the callers are too many for one PR, move the most edited files, then freeze the rest with a ratchet.
 
 ## Leave alone
 

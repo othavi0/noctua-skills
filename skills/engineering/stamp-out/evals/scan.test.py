@@ -81,6 +81,76 @@ export const events = pgTable("events", { id: integer("id"), personId: integer("
 import { events } from "./schema";
 export const daPessoa = (db, id) => db.select().from(events).where(and(eq(events.personId, id), eq(events.kind, "k")));
 """,
+    "src/lançamento.ts": """
+import { lerNome } from "./db";
+const politica = { autorizar: async (tx, id) => { const [r] = await tx.select().from(people).where(eq(people.id, id)); return r; } };
+const gravar = async (tx, id) => { await tx.insert(events).values({ id }); };
+export async function lote(tx, ids) { for (const id of ids) { await politica.autorizar(tx, id); await gravar(tx, id); } }
+""",
+    "src/stored.ts": """
+import { lerNome } from "./db";
+export async function guardadas(db, ids) {
+  const promessas = ids.map((id) => lerNome(db, id));
+  return await Promise.all(promessas);
+}
+export async function emBlocos(db, ids) {
+  for (let i = 0; i < ids.length; i += 500) {
+    await db.select().from(people).where(inArray(people.id, ids.slice(i, i + 500)));
+  }
+}
+""",
+    "src/tags.ts": """
+import { unstable_cache } from "next/cache";
+export const comPrazo = unstable_cache(async () => 1, ["a"], { revalidate: 60 });
+export const semPrazo = unstable_cache(async () => 1, ["b"]);
+""",
+    "src/ui/voto.tsx": """
+"use client";
+export function Cego({ votos, votar }) { const [v, setV] = useOptimistic(votos); return <button onClick={() => startTransition(async () => { setV(v + 1); await votar(); })} />; }
+""",
+    "src/ui/voto-com-aviso.tsx": """
+"use client";
+export function Avisa({ votos, votar }) { const [v, setV] = useOptimistic(votos); return <button onClick={() => startTransition(async () => { setV(v + 1); const r = await votar(); if (!r.ok) toast.error("x"); })} />; }
+""",
+    "src/ui/foto.tsx": """
+import Image from "next/image";
+export const Solta = () => <Image src="/a.png" fill alt="" />;
+export const Medida = () => <Image src="/a.png" fill sizes="25vw" alt="" />;
+export const Importada = () => <Image src={foto} alt="" className="h-[22px] object-fill" />;
+export const Pixel = () => <img height="1" width="1" alt="" src="https://example.com/p.gif" />;
+export const Forcada = ({ itens }) => itens.map((i) => <img key={i.id} src={i.url} width={9} height={9} loading="eager" />);
+""",
+    "app/models.py": """
+class Book(models.Model):
+    author = models.ForeignKey(Author, on_delete=models.CASCADE)
+""",
+    "app/shelf.py": """
+def names(books):
+    return [book.author.name for book in books]
+
+def loaded():
+    return [book.author.name for book in Book.objects.select_related("author")]
+
+def keys(books):
+    return [book.author_id for book in books]
+""",
+    "app/api.py": """
+async def slow():
+    time.sleep(1)
+
+def fine():
+    time.sleep(1)
+
+async def series(client, a, b):
+    x = await load_one(a)
+    y = await load_two(b)
+    return x, y
+
+async def chained(a):
+    x = await load_one(a)
+    y = await load_two(x)
+    return y
+""",
     "src/loops.test.ts": "for (const id of ids) { await db.select().from(people); }\n",
     "scripts/seed-people.ts": "export async function seed(db, ids) { for (const id of ids) { await db.insert(people).values({ id }); } }\n",
     "package.json": '{"dependencies": {"zod": "4"}}',
@@ -115,8 +185,8 @@ class Scan(unittest.TestCase):
         cls.tmp.cleanup()
 
     @classmethod
-    def run_scan(cls, *args, ok=True, env=None):
-        p = subprocess.run([sys.executable, SCAN, *args, "--root", cls.root, "--out", cls.out], capture_output=True, text=True, env=env)
+    def run_scan(cls, *args, ok=True, env=None, text=None):
+        p = subprocess.run([sys.executable, SCAN, *args, "--root", cls.root, "--out", cls.out], capture_output=True, text=True, env=env, input=text)
         if ok and p.returncode:
             raise AssertionError(p.stderr)
         return p
@@ -126,15 +196,27 @@ class Scan(unittest.TestCase):
 
     def test_query_per_item_in_three_languages(self):
         self.assertEqual(self.at("query-per-item"), [
-            ("app/jobs.py", 6), ("scripts/seed-people.ts", 1), ("src/loops.ts", 4), ("src/loops.ts", 9), ("src/main.rs", 4)])
+            ("app/jobs.py", 6), ("scripts/seed-people.ts", 1), ("src/lançamento.ts", 5), ("src/loops.ts", 4), ("src/loops.ts", 9), ("src/main.rs", 4), ("src/stored.ts", 4)])
 
     def test_parallel_and_write_have_their_own_signal(self):
-        self.assertEqual(self.at("query-per-item-parallel"), [("src/loops.ts", 9)])
+        self.assertEqual(self.at("query-per-item-parallel"), [("src/loops.ts", 9), ("src/stored.ts", 4)])
         self.assertEqual(self.at("query-per-item-write"), [("scripts/seed-people.ts", 1)])
 
     def test_evidence_shows_the_chain(self):
         item = next(i for i in self.items if i["file"] == "src/loops.ts" and i["line"] == 4)
         self.assertIn("lerNome > src/db.ts:2", item["evidence"])
+
+    def test_a_write_does_not_hide_the_read_beside_it(self):
+        item = next(i for i in self.items if i["file"] == "src/lançamento.ts" and i["class"] == "n-plus-one")
+        self.assertEqual(item["signal"], "query-per-item")
+        self.assertIn("read: autorizar", item["evidence"])
+        self.assertIn("write: gravar", item["evidence"])
+
+    def test_db_refuses_a_host_outside_the_authority(self):
+        for url, more in (("postgresql:///x?host=db.example.invalid", {}), ("postgresql:///x", {"PGHOST": "db.example.invalid"})):
+            env = {**os.environ, "DATABASE_URL": url, **more}
+            env.pop("STAMP_OUT_REMOTE_DB", None)
+            self.assertIn("not this machine", self.run_scan("db", ok=False, env=env).stderr)
 
     def test_wrapped_column_only_in_a_filter(self):
         self.assertEqual(self.at("column-wrapped-in-filter"), [("src/filters.ts", 4)])
@@ -146,32 +228,145 @@ class Scan(unittest.TestCase):
         self.assertEqual(self.at("offset-over"), [("src/filters.ts", 8)])
 
     def test_images(self):
-        self.assertEqual(self.at("eager-in-list"), [("src/ui/lista.tsx", 2)])
+        self.assertEqual(self.at("eager-in-list"), [("src/ui/foto.tsx", 7), ("src/ui/lista.tsx", 2)])
+        self.assertEqual(self.at("fill-without-sizes"), [("src/ui/foto.tsx", 3)])
+        self.assertEqual(self.at("import-without-sizes"), [("src/ui/foto.tsx", 5)])
+        self.assertNotIn(("src/ui/foto.tsx", 6), self.at("eager-image"))
 
-    def test_two_ways(self):
-        self.assertEqual(len(self.at("same-name-helper")), 1)
-        self.assertEqual(self.at("old-way-still-used"), [("src/a/fmt.ts", 4)])
+    def test_cache_is_read_call_by_call(self):
+        self.assertEqual(self.at("cache-without-invalidation"), [("src/tags.ts", 4)])
+
+    def test_optimistic_without_telling_the_person(self):
+        self.assertEqual(self.at("optimistic-without-rollback"), [("src/ui/voto.tsx", 3)])
+
+    def test_python_lazy_relation_blocking_call_and_series(self):
+        self.assertEqual(self.at("lazy-load-in-loop"), [("app/shelf.py", 3)])
+        self.assertEqual(self.at("blocking-call-in-async"), [("app/api.py", 3)])
+        self.assertEqual(self.at("awaits-in-series"), [("app/api.py", 9)])
+
+    def test_two_ways_only_when_asked(self):
+        self.assertEqual([i for i in self.items if i["class"] == "two-ways"], [])
+        with tempfile.TemporaryDirectory() as out:
+            subprocess.run([sys.executable, SCAN, "code", "--two-ways", "--root", self.root, "--out", out], check=True, capture_output=True)
+            with open(os.path.join(out, "code.jsonl"), encoding="utf-8") as fh:
+                found = [(i["signal"], i["file"]) for i in map(json.loads, fh) if i["class"] == "two-ways"]
+        self.assertEqual(sorted(s for s, _ in found), ["old-way-still-used", "same-name-helper"])
+        self.assertIn(("old-way-still-used", "src/a/fmt.ts"), found)
 
     def test_batch_reports_what_it_left_out(self):
-        out = self.run_scan("batch", "--by", "class", "--size", "2", "--agents", "1").stdout
-        self.assertIn("NOT JUDGED, over the cap", out)
+        out = self.run_scan("batch", "--size", "2", "--agents", "1").stdout
+        self.assertIn("not judged, over the cap", out)
         self.assertIn("one-off scripts: 1", out)
 
     def test_every_candidate_lands_in_one_batch(self):
-        for by in ("class", "folder"):
-            self.run_scan("batch", "--by", by, "--one-off")
-            text = ""
-            for f in sorted(os.listdir(self.out)):
-                if f.startswith("batch-"):
-                    with open(os.path.join(self.out, f), encoding="utf-8") as fh:
-                        text += fh.read()
-            for i in self.items:
-                self.assertEqual(text.count(f"## {i['id']} "), 1, i["id"])
+        self.run_scan("batch", "--one-off")
+        text = ""
+        for f in sorted(os.listdir(self.out)):
+            if f.startswith("batch-"):
+                with open(os.path.join(self.out, f), encoding="utf-8") as fh:
+                    text += fh.read()
+        for i in self.items:
+            self.assertEqual(text.count(f"## {i['id']} "), 1, i["id"])
 
-    def test_inventory_hotspots_and_spread(self):
-        self.assertIn("CLAUDE.md", self.run_scan("inventory").stdout)
-        self.assertIn("1 commits   1 fixes", self.run_scan("hotspots").stdout)
-        self.assertIn("query-per-item: 3 -> 3", self.run_scan("spread", "--since", "1.day").stdout)
+    def test_ledger_closes_only_when_every_finding_is_settled(self):
+        self.run_scan("batch", "--one-off", "--agents", "1", "--size", "99")
+        first, second, *rest = [i["id"] for i in self.items]
+        verdicts = f"{first} | finding | a\n{second} | recheck | b\n"
+        self.assertIn(rest[0], self.run_scan("judge", "--batch", "1", ok=False, text=verdicts).stderr)
+        self.run_scan("judge", "--batch", "1", text="\n".join(f"{x} | exception | c" for x in rest) + "\nx1 | finding | src/db.ts:2, by hand")
+        self.assertIn("3 of 3 still open", self.run_scan("report", ok=False).stderr)
+        self.assertIn("needs the number", self.run_scan("close", first, "dropped", "it is fast enough", ok=False).stderr)
+        self.run_scan("close", f"{first},x1", "proved", "50 queries for 50 items, keys 50/50")
+        self.assertIn(second, self.run_scan("report", ok=False).stderr)
+        self.run_scan("close", second, "unproven", "no local data for this table")
+        table = self.run_scan("report").stdout
+        for x in (first, second, "x1"):
+            self.assertIn(x + " ", table)
+        self.assertIn("unproven (recheck)", table)
+        self.assertIn("exception", self.run_scan("report", "--exceptions").stdout)
+        path = os.path.join(self.root, "src/loops.ts")
+        with open(path, encoding="utf-8") as fh:
+            before = fh.read()
+        try:
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write("// one more line\n" + before)
+            self.run_scan("code")
+            self.assertEqual(self.run_scan("report").stdout.count(" unproven"), table.count(" unproven"), "a line above does not lose a verdict")
+        finally:
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(before)
+            self.run_scan("code")
+        self.assertEqual(self.run_scan("report").stdout, table)
+
+    def test_a_verdict_is_never_lost_in_silence(self):
+        with tempfile.TemporaryDirectory() as out:
+            def scan(*args, text=None):
+                p = subprocess.run([sys.executable, SCAN, *args, "--root", self.root, "--out", out], capture_output=True, text=True, input=text)
+                return p.stdout + p.stderr
+            row = {"class": "indexes", "signal": "column-wrapped-in-filter", "line": 1, "evidence": "", "snippet": "", "head": "h", "cause": "day",
+                   "commits": 0, "fixes": 0, "one_off": False}
+            with open(os.path.join(out, "code.jsonl"), "w", encoding="utf-8") as fh:
+                fh.writelines(json.dumps({**row, "id": f"c{n}", "file": f"{n}.ts"}) + "\n" for n in (1, 2, 3))
+            scan("batch")
+            self.assertIn("never judged: c1", scan("report"))
+            self.assertIn("nothing recorded", scan("judge", text="c1 | finding | a\nx1 | finding\n"))
+            scan("judge", text="c1 | finding | a\nc3 | exception | wrong here\n")
+            self.assertIn("2 of 2 still open", scan("report"), "a place with its own verdict does not speak for the cause")
+            scan("close", "c2", "dropped", "0.05 ms in this place")
+            self.assertIn("still open, settle them with close: c1", scan("report"))
+            self.assertIn("a sample hides", scan("close", "c1", "proved", "9 -> 1 pages, keys 5/5120"))
+            scan("close", "c1", "proved", "9 -> 1 pages, keys 5120/5120")
+            self.assertIn("already settled", scan("judge", text="c1 | wrong | a late judge\n"))
+            self.assertIn("| proved |", scan("report"))
+            scan("judge", text="c3 | finding | on its own\n")
+            scan("judge", text="c1 | finding | again\n")
+            self.assertIn("2 of 3 still open, settle them with close: c1, c3", scan("report"), "a new verdict asks for a new proof and leaves c2 and c3 as they were")
+
+    def test_a_rewritten_query_says_how_many_keys_it_compared(self):
+        wrapped = next(i["id"] for i in self.items if i["signal"] == "column-wrapped-in-filter")
+        self.assertIn("keys 5120/5120", self.run_scan("close", wrapped, "proved", "621 -> 15 pages", ok=False).stderr)
+
+    def test_a_savepoint_does_not_excuse_the_read(self):
+        item = next(i for i in self.items if i["file"] == "src/lançamento.ts" and i["class"] == "n-plus-one")
+        self.assertIn("judge the read alone", item["evidence"])
+
+    def test_live_counts_runs_and_identical_repeats(self):
+        def entry(value):
+            plan = {"Query Text": "select * from t where id = $1", "Query Parameters": f"$1 = '{value}'",
+                    "Plan": {"Node Type": "Seq Scan", "Relation Name": "t", "Rows Removed by Filter": 9}}
+            return "2026 LOG:  duration: 1.5 ms  plan:\n\t" + json.dumps(plan, indent=1).replace("\n", "\n\t") + "\n"
+        out = self.run_scan("live", text=entry(1) + entry(1) + entry(2)).stdout
+        self.assertIn("3x, 1 identical, 4.5 ms", out)
+        self.assertIn("SEQ t drops 9", out)
+        inlined = entry(1).replace("id = $1", "id = 'secret'").replace("Query Parameters", "Other")
+        self.assertNotIn("secret", self.run_scan("live", text=inlined).stdout)
+        for literal in ("$$secret$$", "$tag$secret$tag$", "e'it\\\\'s secret'", "/* customer's */ 'secret'", "/* a /* b */ c's */ 'secret'"):
+            self.assertNotIn("secret", self.run_scan("live", text=inlined.replace("'secret'", literal)).stdout, literal)
+
+    def test_a_judge_writes_only_in_its_own_batch(self):
+        with tempfile.TemporaryDirectory() as out:
+            def scan(*args, text=None):
+                p = subprocess.run([sys.executable, SCAN, *args, "--root", self.root, "--out", out], capture_output=True, text=True, input=text)
+                return p.stdout + p.stderr
+            scan("code")
+            scan("batch", "--size", "3", "--agents", "9")
+            with open(os.path.join(out, "batch-2.md"), encoding="utf-8") as fh:
+                other = fh.read().split()[1]
+            with open(os.path.join(out, "batch-1.md"), "a", encoding="utf-8") as fh:
+                fh.write(f"const {other} = 1\n")  # an id that shows up inside the code is still not in the batch
+            self.assertIn("nothing recorded, not in batch 1", scan("judge", "--batch", "1", text=f"{other} | wrong | not mine"))
+            for number in ("0", "99"):
+                self.assertIn(f"there is no batch {number}", scan("judge", "--batch", number, text=f"{other} | wrong | not mine"))
+            self.assertIn("never judged", scan("report"))
+            scan("inventory")
+            self.assertIn("no candidates", scan("batch"))
+
+    def test_inventory_and_spread(self):
+        with tempfile.TemporaryDirectory() as out:  # inventory opens a new ledger, so it gets its own folder
+            text = subprocess.run([sys.executable, SCAN, "inventory", "--root", self.root, "--out", out], capture_output=True, text=True).stdout
+        self.assertIn("CLAUDE.md", text)
+        self.assertIn("references/python.md, references/rust.md", text)
+        self.assertRegex(self.run_scan("spread", "--since", "1.day").stdout, r"query-per-item: (\d+) -> \1 \(\+0 -0\)")
 
     def test_db_refuses_a_remote_host_and_never_prints_the_url(self):
         env = {**os.environ, "DATABASE_URL": "postgresql://u:hunter2@db.example.com:5432/x"}
@@ -180,6 +375,8 @@ class Scan(unittest.TestCase):
         self.assertNotEqual(p.returncode, 0)
         self.assertIn("db.example.com", p.stderr)
         self.assertNotIn("hunter2", p.stderr + p.stdout)
+        broken = self.run_scan("db", ok=False, env={**env, "DATABASE_URL": "postgresql://u:hunter2/x@localhost:5432/x"})
+        self.assertNotIn("hunter2", broken.stderr + broken.stdout)
 
     @unittest.skipUnless(os.environ.get("STAMP_OUT_TEST_DATABASE_URL"), "set STAMP_OUT_TEST_DATABASE_URL to a disposable local database")
     def test_db_signals(self):
@@ -194,6 +391,11 @@ class Scan(unittest.TestCase):
             create index orders_person on orders (person);
             create unique index orders_seller on orders (seller) where seller is not null;
             create index orders_payer on orders (payer) where payer > 10;
+            create table texts (id int primary key, a text, b int);
+            create index texts_a on texts (a text_pattern_ops); create index texts_a_b on texts (a, b);
+            create index texts_ba on texts (b, a); create index texts_ba_desc on texts (b, a desc, id);
+            create type mood as enum ('up', 'down'); create table notes (id int primary key, mood mood);
+            create index notes_mood on notes (mood);
             create table events (id int primary key, person_id int, kind text);
             insert into events select n, n % 500, 'k' from generate_series(1, 2000) n; analyze events;
             """], check=True, capture_output=True)
@@ -203,6 +405,7 @@ class Scan(unittest.TestCase):
                 got = {(i["signal"], i["name"]) for i in map(json.loads, fh)}
             self.assertEqual(got, {("index-covered-by-another", "people_team"), ("index-no-query-reads", "people_kind"),
                                    ("index-no-query-reads", "people_team_name"),
+                                   *(("index-no-query-reads", x) for x in ("texts_a", "texts_a_b", "texts_ba", "texts_ba_desc", "notes_mood")),
                                    ("filter-without-index", "person_id"), ("fk-without-index", "orders_buyer_fkey"), ("fk-without-index", "orders_payer_fkey")})
         finally:
             os.remove(os.path.join(self.out, "db.jsonl"))

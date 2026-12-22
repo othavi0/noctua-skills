@@ -1,20 +1,27 @@
 #!/usr/bin/env python3
-"""Find candidate bad patterns that spread through a repository. Read-only: prints and writes to --out.
+"""Find candidate slow patterns that spread through a repository, and keep the books on each one until the report.
 
 Needs: python 3.9+, git, ast-grep (https://ast-grep.github.io). The db command needs psql and DATABASE_URL.
+Reads the repository; writes only to --out.
 
-  scan.py inventory              rules, lints, baselines, CI and stack already in the repo
-  scan.py hotspots [--top 25]    files ranked by commits x fix commits
-  scan.py code                   structural candidates, one line per signal, details in --out
-  scan.py db                     Postgres catalog candidates crossed with the code
-  scan.py spread                 count of each code signal now and at --since
-  scan.py batch --by class|folder [--size 30] [--agents 4] [--only SIGNAL,...] [--one-off]
-                                 share the cap among the signals, hottest first, and write one file per judge
+  scan.py inventory            start a run: stack, references to read, rules, lints, baselines and CI already in the repo
+  scan.py code [--two-ways]    structural candidates, one line per signal, details in --out
+  scan.py db                   Postgres catalog candidates crossed with the code
+  scan.py live < LOG           statements in an auto_explain JSON log: runs, identical repeats, plans
+  scan.py spread               each code signal now against --since: what arrived and what left
+  scan.py batch [--size 30] [--agents 4] [--only SIGNAL,...] [--one-off]
+                               one file per judge, hottest causes first
+  scan.py judge < VERDICTS     record `id | finding, recheck, exception or wrong | reason`, one per line
+  scan.py close ID,... STATE NOTE
+                               settle findings: proved, owner, dropped or unproven, with the number that shows it
+  scan.py report [--exceptions]
+                               the table of every settled candidate; fails while one is open. --exceptions
+                               also lists what the judges excused, with the reason
 
 Common: --root DIR (default .), --since 90.days, --out DIR (default: a folder in the system cache),
 --exclude REGEX (repeatable).
 """
-import argparse, collections, hashlib, json, os, re, shutil, subprocess, sys, tempfile
+import argparse, collections, hashlib, json, os, re, shutil, subprocess, sys, tempfile, urllib.parse
 
 EXT = {".ts": "ts", ".mts": "ts", ".cts": "ts", ".tsx": "tsx", ".js": "js", ".mjs": "js", ".cjs": "js",
        ".jsx": "js", ".py": "py", ".rs": "rs"}
@@ -24,17 +31,16 @@ SKIP = re.compile(r"(^|/)(node_modules|vendor|dist|build|target|\.next|\.agents|
                   r"|generated|third_party)/|\.(d|gen|generated|min)\.\w+$|(^|/)[^/]*\.config\.\w+$")
 TEST = re.compile(r"(^|/)(tests?|testes|__tests__|e2e|evals|fixtures?|examples?|benches)/|\.(test|spec|stories)\.\w+$|(^|/)(test_|conftest)[^/]*\.py$")
 ONE_OFF = re.compile(r"(^|/)(scripts?|tools?|seeds?|bin)/|(^|/)(seed|carga|import|backfill)[-_.]")
-ENTRY = re.compile(r"(^|/)(page|layout|route|template|loader|index)\.\w+$|(^|/)(pages|routes|views|api|controllers|handlers)/")
 
 QUERY = {
     "js": re.compile(r"(?<!Array)(?<!Buffer)(?<!Object)\.from\(\s*[A-Za-z_$][\w$.]*\s*\)|\.(execute|findMany|findFirst|findUnique"
                      r"|findOne|aggregate|\$count|\$queryRaw|\$executeRaw|queryRaw)\s*[(`<]|\.insert\([^()]*\)\s*\.values\(|\.update\([^()]*\)\s*\.set\("
                      r"|\.delete\([^()]*\)\s*\.where\(|\b(pool|client|db|conn|connection|knex|tx|sql)\.(query|raw|unsafe|all|get|run)\(|\bfetch\("),
-    "py": re.compile(r"\.objects\.|\.(execute|executemany|scalars?|fetch_all|fetch_one|fetchrow|fetchval)\(|\bsession\.(query|get)\("
+    "py": re.compile(r"\.objects\.|\bsession\.(?:commit|flush)\(|\.save\(|\.(execute|executemany|scalars?|fetch_all|fetch_one|fetchrow|fetchval)\(|\b(?:session|db)\.(query|get|refresh)\("
                      r"|\b(requests|httpx|client)\.(get|post|put|patch|delete|request)\("),
     "rs": re.compile(r"\.(fetch_one|fetch_all|fetch_optional|execute|query_row|query_map)(::<[^(]*>)?\(|\.(load|get_result|get_results|first)::<|\breqwest::|\.send\(\)\s*\.await"),
 }
-WRITE = re.compile(r"\.insert\(|\.update\(|\.delete\([^()]*\)\s*\.where|\binsert into\b|\bupdate \w+ set\b|\.(save|bulk_create|create)\(", re.I)
+WRITE = re.compile(r"\.insert\(|\.update\(|\.delete\([^()]*\)\s*\.where|\binsert into\b|\bupdate \w+ set\b|\.(save|bulk_create|create|commit|flush)\(", re.I)
 CALL = re.compile(r"(?<![\w$])([A-Za-z_$][\w$]{2,})\s*(?:<[^<>()]*>|::<[^()]*>)?\(")
 COMMON = set("if for while switch catch return function async await typeof super constructor require import get set map filter reduce "
              "forEach push join slice find some every then test describe expect main new default from select where values update "
@@ -59,7 +65,7 @@ OVERLAP = {
     "errors": "anyhow eyre color-eyre failure",
 }
 IRREVERSIBLE = re.compile(r"send|pay|charge|refund|delet|destroy|remove|publish|submit|approve|sign|envi|pag|exclu|apag|remov|public|aprov|assin|cancel", re.I)
-REVERSIBLE = re.compile(r"(toggle|favou?rit|like|pin|star|archive|markas?read|mute|follow|hide|reorder|altern|fix[ae]r|arquiv|marcar|ocult|silenci|segu[ie]r|reorden)", re.I)
+CHUNKED = re.compile(r"\.chunks(_exact)?\(|\brange\(.*,.*,|\+=\s*[A-Z_\d]|\b(chunk|chunked|batched|sliding_window)\(")
 
 
 def die(msg):
@@ -105,18 +111,21 @@ def rules_yaml():
     for language in ("TypeScript", "Tsx", "JavaScript"):
         arrow = {"any": [{"kind": "arrow_function"}, {"kind": "function_expression"}]}
         add("fn", language, {"any": [{"kind": "function_declaration"}, {"kind": "method_definition"},
-                                     {"kind": "variable_declarator", "has": {**arrow, "stopBy": "end"}}]})
+                                     {"kind": "variable_declarator", "has": {**arrow, "stopBy": "end"}},
+                                     {"kind": "pair", "has": {**arrow, "field": "value"}}]})
         add("loop", language, {"any": [{"kind": k} for k in ("for_statement", "for_in_statement", "while_statement", "do_statement")]})
         add("iter", language, {"kind": "call_expression", "has": {"field": "function", "kind": "member_expression",
             "has": {"field": "property", "regex": "^(map|forEach|flatMap|reduce)$"}}})
+        add("iter", language, {"kind": "call_expression", "has": {"field": "function", "regex": "^(pMap|pEach|pMapSeries|mapLimit|eachLimit)$"}})
         add("comment", language, {"kind": "comment"})
     add("fn", "Python", {"kind": "function_definition"})
     add("loop", "Python", {"any": [{"kind": k} for k in ("for_statement", "while_statement", "list_comprehension",
                                                           "generator_expression", "dictionary_comprehension")]})
+    add("body", "Python", {"kind": "block", "inside": {"any": [{"kind": "for_statement"}, {"kind": "while_statement"}], "field": "body"}})
     add("comment", "Python", {"kind": "comment"})
     add("fn", "Rust", {"kind": "function_item"})
     add("loop", "Rust", {"any": [{"kind": k} for k in ("for_expression", "while_expression", "loop_expression")]})
-    add("iter", "Rust", {"kind": "call_expression", "regex": "(?s)\\.(map|for_each)\\(.*async"})
+    add("iter", "Rust", {"kind": "call_expression", "regex": "(?s)\\.(map|then|for_each)\\("})
     add("comment", "Rust", {"any": [{"kind": "line_comment"}, {"kind": "block_comment"}]})
     return "\n---\n".join(docs)
 
@@ -138,13 +147,13 @@ class Repo:
     def __init__(self, root, exclude=(), files=None):
         self.root = root
         extra = [re.compile(e) for e in exclude]
-        listed = files if files is not None else run(["git", "ls-files"], cwd=root).splitlines()
+        listed = files if files is not None else run(["git", "ls-files", "-z"], cwd=root).split("\0")
         self.all = [f for f in listed if os.path.isfile(os.path.join(root, f))]
         keep = [f for f in self.all if not SKIP.search(f) and not TEST.search(f) and not any(e.search(f) for e in extra)]
         self.files = [f for f in keep if lang(f)]
         self.markup = [f for f in keep if f.endswith(MARKUP)]
         self.sql = [f for f in keep if f.endswith(".sql")]
-        self.src, self.fns, self.loops, self.iters = {}, collections.defaultdict(list), collections.defaultdict(list), collections.defaultdict(list)
+        self.src, self.fns, self.loops, self.iters, self.bodies = {}, *(collections.defaultdict(list) for _ in range(4))
         for f in set(self.files) | set(self.markup) | set(self.sql):
             with open(os.path.join(root, f), encoding="latin-1", newline="") as fh:
                 self.src[f] = fh.read()
@@ -176,6 +185,8 @@ class Repo:
                         self.fns[f].append(Fn(name.group(1), f, a, b, direct))
                 elif rid == "loop":
                     self.loops[f].append((a, b))
+                elif rid == "body":
+                    self.bodies[f].append((a, b))
                 else:
                     self.iters[f].append((a, b))
         self.raw = dict(self.src)
@@ -229,6 +240,8 @@ class Repo:
 # ---------------------------------------------------------------- call graph: which functions reach a query
 
 class Reach:
+    """Which functions reach a query, kept apart for reads and writes, so a write in a loop does not hide the read beside it."""
+
     def __init__(self, repo):
         self.repo = repo
         self.defs = collections.defaultdict(list)
@@ -237,28 +250,31 @@ class Reach:
                 self.defs[(fam(f), fn.name)].append(fn)
         self.imported = {f: repo.imports(f) for f in repo.files}
         self.seen = {f: set(self.imported[f]) | {fn.name for fn in repo.fns[f]} for f in repo.files}
-        self.why = {}
-        callers = collections.defaultdict(list)
-        queue = collections.deque()
+        self.ways = {"read": {}, "write": {}}
+        callers, first = collections.defaultdict(list), []
         for f in repo.files:
             s, q = repo.src[f], QUERY[fam(f)]
-            hits = [m.start() for m in q.finditer(s)]
+            hits = [(m.start(), "write" if is_write(s, m.start()) else "read") for m in q.finditer(s)]
             calls = [(m.start(), m.group(1)) for m in CALL.finditer(s) if self.known(f, m.group(1))]
             for fn in repo.fns[f]:
-                hit = next((h for h in hits if fn.a <= h < fn.b), None)
-                if hit is not None:
-                    self.why[id(fn)] = [f"{f}:{repo.line(f, hit)}"]
-                    queue.append(fn)
+                for how in ("read", "write"):
+                    hit = next((h for h, k in hits if k == how and fn.a <= h < fn.b), None)
+                    if hit is not None:
+                        self.ways[how][id(fn)] = [f"{f}:{repo.line(f, hit)}"]
+                        first.append((fn, how))
                 for i, name in calls:
                     if fn.a < i < fn.b and name != fn.name:
                         for target in self.resolve(f, name):
                             callers[id(target)].append((fn, target))
+        queue = collections.deque(first)
         while queue:
-            fn = queue.popleft()
+            fn, how = queue.popleft()
+            why = self.ways[how]
             for caller, target in callers[id(fn)]:
-                if id(caller) not in self.why and len(self.why[id(target)]) < 6:
-                    self.why[id(caller)] = [target.name] + self.why[id(target)]
-                    queue.append(caller)
+                if id(caller) not in why and len(why[id(target)]) < 6:
+                    why[id(caller)] = [target.name] + why[id(target)]
+                    queue.append((caller, how))
+        self.why = {**self.ways["write"], **self.ways["read"]}
 
     def known(self, f, name):
         return name not in COMMON or name in self.seen[f]
@@ -275,10 +291,10 @@ class Reach:
             return found
         return []
 
-    def path(self, f, name):
+    def path(self, f, name, how="read"):
         for d in self.resolve(f, name):
-            if id(d) in self.why:
-                return [name] + self.why[id(d)]
+            if id(d) in self.ways[how]:
+                return [name] + self.ways[how][id(d)]
         return None
 
 
@@ -288,60 +304,84 @@ class Found:
     def __init__(self, repo, heat):
         self.repo, self.heat, self.items, self.dup = repo, heat, [], set()
 
-    def add(self, cls, signal, f, line, evidence, count=1):
+    def add(self, cls, signal, f, line, evidence, count=1, cause=None):
         if (signal, f, line) in self.dup:
             return
         self.dup.add((signal, f, line))
         commits, fixes = self.heat.get(f, (0, 0))
-        self.items.append({"class": cls, "signal": signal, "file": f, "line": line, "evidence": evidence, "count": count,
+        self.items.append({"class": cls, "signal": signal, "file": f, "line": line, "evidence": evidence, "count": count, "cause": cause,
                            "commits": commits, "fixes": fixes, "one_off": cls != "two-ways" and bool(ONE_OFF.search(f)),
                            "snippet": self.repo.snippet(f, line) if f in self.repo.src else ""})
 
 
+def is_write(s, i):
+    return bool(WRITE.search(s[i:i + 160].split(";")[0]))
+
+
+FIXED = re.compile(r"\[(?:\s*(?:\d+|['\"][^'\"]*['\"])\s*,?)*\]\s*(?:as const\s*)?\.\w+\($")
+
+
 def n_plus_one(repo, reach, out):
     for f in repo.files:
-        s, q = repo.src[f], QUERY[fam(f)]
-        spans = [(a, b, "loop") for a, b in repo.loops[f]] + [(a, b, "iter") for a, b in repo.iters[f]]
+        s, q, family = repo.src[f], QUERY[fam(f)], fam(f)
+        spans = [(a, b, "iter") for a, b in repo.iters[f]] + [(a, b, "loop") for a, b in repo.loops[f]]
         for a, b, kind in spans:
-            text = s[a:b]
+            if kind == "loop" and CHUNKED.search(re.split(r"\{|:\s*\n", s[a:b])[0]) and s[a:a + 1] not in "[({":
+                continue
+            text, before = s[a:b], s[max(0, a - 160):a]
+            stmt = before[max(before.rfind(";"), before.rfind("{"), 0):]
+            parallel = bool(re.search(r"Promise\.all|\$transaction\(|join_all|gather\(|TaskGroup", stmt) or re.match(r"[^;]{0,80}buffer(?:ed|_unordered)", s[b:b + 100]))
+            component = None
             if kind == "iter":
-                stmt = s[max(0, a - 160):a]
-                stmt = stmt[max(stmt.rfind(";"), stmt.rfind("{"), 0):]
-                if "async" not in text and "await" not in stmt and "Promise.all" not in stmt:
-                    continue
-                cb = re.search(r"\.(map|forEach|flatMap|reduce|for_each)\(", text)
+                cb = re.search(r"\.(map|forEach|flatMap|reduce|for_each|then)\(|^\w+\(", text)
                 body = a + (cb.end() if cb else 0)
-            else:
-                head = s.find(")", a) if fam(f) == "js" else s.find(":" if fam(f) == "py" else "{", a)
-                body = balanced(s, s.find("(", a)) if fam(f) == "js" and s.find("(", a) >= 0 else head + 1
-                if fam(f) == "py" and text[:1] in "[({":
-                    body = a
-                if fam(f) in ("js", "rs") and "await" not in s[body:b] and not re.search(r"\b(query|execute)", s[body:b]):
+                if cb and FIXED.search(text[:cb.end()]):
                     continue
-            inner = s[body:b]
-            hit = q.search(inner)
-            via, at = None, None
-            if hit:
-                via, at = ["query in the loop"], body + hit.start()
+                component = next((m for m in re.finditer(r"<([A-Z]\w+)", text) if any(
+                    id(d) in reach.why and re.search(r"\basync\b", repo.src[d.file][d.a:d.a + 120]) for d in reach.resolve(f, m.group(1)))), None)
+                kept = re.search(r"\b(\w+)\s*=\s*$", stmt)
+                if kept and re.search(rf"Promise\.\w+\(\s*{kept.group(1)}\b", s[b:b + 1500]):
+                    parallel = True
+                if not component and not parallel and "async" not in text and "await" not in stmt and not re.match(r"p[A-Z]|\w+Limit", text):
+                    continue
+            elif family == "py":
+                body, end = next(((x, y) for x, y in repo.bodies[f] if a < x and y <= b), (a, b))
+                if text[:1] in "[({":
+                    end = a + min((m.start() for m in re.finditer(r"\s(?:async\s+)?for\s", text)), default=b - a)
+                b = end
             else:
-                for m in CALL.finditer(inner):
-                    if not reach.known(f, m.group(1)):
-                        continue
-                    p = reach.path(f, m.group(1))
-                    if fam(f) == "rs":
-                        waits = inner[balanced(inner, m.end() - 1):].lstrip().startswith(".await")
-                    else:
-                        waits = fam(f) == "py" or bool(re.search(r"await[^;]{0,80}$", inner[max(0, m.start() - 90):m.start()]))
-                    if p and (kind == "iter" or waits):
-                        via, at = p, body + m.start()
-                        break
+                body = balanced(s, s.find("(", a)) if family == "js" else s.find("{", a) + 1
+                later = re.search(r"\.(?:push|spawn)\(", s[body:b]) and re.search(r"Promise\.all|join_all|FuturesUnordered|JoinSet", s[max(0, a - 300):a] + s[b:b + 400])
+                parallel = parallel or bool(later)
+                if not later and "await" not in s[body:b] and not re.search(r"\b(query|execute)", s[body:b]):
+                    continue
+            inner, via = s[body:b], {}
+            if component:
+                via["read"] = (reach.path(f, component.group(1)), a + component.start())
+            for hit in q.finditer(inner):
+                via.setdefault("write" if is_write(inner, hit.start()) else "read", (["query in the loop"], body + hit.start()))
+            for m in CALL.finditer(inner):
+                if not reach.known(f, m.group(1)):
+                    continue
+                if family == "rs":
+                    waits = parallel or inner[balanced(inner, m.end() - 1):].lstrip().startswith(".await")
+                else:
+                    waits = family == "py" or parallel or bool(re.search(r"await[^;]{0,80}$", inner[max(0, m.start() - 90):m.start()]))
+                if kind == "iter" or waits:
+                    for how in ("read", "write"):
+                        p = reach.path(f, m.group(1), how)
+                        if p:
+                            via.setdefault(how, (p, body + m.start()))
             if via:
-                parallel = "Promise.all" in s[max(0, a - 200):a] or "join_all" in s[max(0, a - 200):b]
-                signal = "query-per-item-parallel" if parallel else "query-per-item"
-                if WRITE.search(inner):
-                    signal += "-write"
-                out.add("n-plus-one", signal, f, repo.line(f, a), f"{' > '.join(via)} (called at line {repo.line(f, at)})")
-        for m in re.finditer(r"\.offset\(|\boffset\s+(\$|%s|:\w|\?)", s, re.I):
+                signal = "query-per-item" + ("-parallel" if parallel else "") + ("" if "read" in via else "-write")
+                out.add("n-plus-one", signal, f, repo.line(f, a), "; ".join(f"{how}: {' > '.join(p)} (called at line {repo.line(f, at)})" for how, (p, at) in sorted(via.items()))
+                        + ("; a savepoint, a lock order or a result per item excuses only the write: judge the read alone" if len(via) == 2 else ""))
+        for m in re.finditer(r"\.offset\(|\boffset\s+(\$|%s|:\w|\?)|\bskip\s*:", s, re.I):
+            if m.group(0).lower().startswith("skip"):
+                call = s.rfind("findMany(", 0, m.start())
+                if call >= 0 and re.search(r"_count\s*:", s[call:balanced(s, call + 8)]):
+                    out.add("n-plus-one", "offset-over-computed-columns", f, repo.line(f, m.start()), "_count per row, also on the rows skip passes over")
+                continue
             start = max(s.rfind(".select(", 0, m.start()), s.rfind("select ", 0, m.start()), 0)
             if m.start() - start > 6000:
                 continue
@@ -349,6 +389,8 @@ def n_plus_one(repo, reach, out):
             columns = chain[:balanced(chain, chain.find("("))] if chain.startswith(".select(") else chain.split(" from ")[0]
             if re.search(r"\w\(|sql`|\(select", columns[8:]) or re.match(r"\.select\(\s*\w+\s*\)", columns):
                 out.add("n-plus-one", "offset-over-computed-columns", f, repo.line(f, m.start()), "columns computed per row, also on the rows OFFSET skips")
+        for m in re.finditer(r"\(await [^;]{0,300}?(?:findMany\(|\.from\()[^;]{0,300}?\)\)\.length|\blen\([^\n]*\.all\(\)\s*\)", s):
+            out.add("n-plus-one", "count-in-memory", f, repo.line(f, m.start()), "loads the rows to count them")
 
 
 def sql_helpers(repo):
@@ -380,21 +422,32 @@ def hidden_index(repo, out):
     names = "|".join(map(re.escape, sorted(kinds["wrap"]))) or r"(?!x)x"
     direct = re.compile(rf"\b{CMP}\(\s*(?:{names})\(|\$\{{\s*(?:{names})\([^{{}}]*\)\s*\}}\s*{OPS}", re.I)
     assigned = re.compile(rf"\b(?:const|let)\s+(\w+)\s*=\s*(?:{names})\(")
-    raw = re.compile(rf"\b(?:where|and|or|on|when)\s+\(*{WRAP}\s*\([^)]*[\w}}][^)]*\)+(?:::\w+)?\s*{OPS}|[\w}}\"]\)*\s*at time zone [^)\n]{{1,60}}\)?::date\s*{OPS}|[\w}}\")]::(?:date|text)\s*{OPS}", re.I)
+    raw = re.compile(rf"(?:\b(?:where|and|or|on)\s+|sql(?:<[^>]*>)?`\s*)\(*{WRAP}\s*\([^)]*[\w}}][^)]*\)+(?:::\w+)?\s*{OPS}|[\w}}\"]\)*\s*at time zone [^)\n]{{1,60}}\)?::date\s*{OPS}|[\w}}\")]::(?:date|text)\s*{OPS}", re.I)
     exists = kinds["exists"] | {"exists"}
+    helper = lambda text: next((n for n in sorted(kinds["wrap"], key=len, reverse=True) if re.search(rf"\b{re.escape(n)}\(", text)), None)
     for f in repo.files + repo.sql:
         s = repo.src[f]
         for m in direct.finditer(s):
-            out.add("indexes", "column-wrapped-in-filter", f, repo.line(f, m.start()), "helper wraps the column: " + m.group(0)[:80])
+            out.add("indexes", "column-wrapped-in-filter", f, repo.line(f, m.start()), "helper wraps the column: " + m.group(0)[:80], cause=helper(m.group(0)))
         for m in assigned.finditer(s):
             use = re.search(rf"\b{CMP}\(\s*{m.group(1)}\b|\$\{{\s*{m.group(1)}\s*\}}\s*{OPS}", s[m.end():m.end() + 6000])
             if use:
-                out.add("indexes", "column-wrapped-in-filter", f, repo.line(f, m.end() + use.start()), f"{m.group(1)} is a wrapped column (line {repo.line(f, m.start())})")
+                out.add("indexes", "column-wrapped-in-filter", f, repo.line(f, m.end() + use.start()), f"{m.group(1)} is a wrapped column (line {repo.line(f, m.start())})", cause=helper(m.group(0)))
         for m in raw.finditer(s):
             if fam(f) == "rs" and re.match(r"\w::", m.group(0)):
                 continue
             out.add("indexes", "column-wrapped-in-filter", f, repo.line(f, m.start()), m.group(0)[:100])
-        for m in re.finditer(r"\bi?like\s*\(?\s*'%|\bi?like\([^,()]+,\s*[\"'`]%|\b\w+__i?contains=", s, re.I):
+        if fam(f) == "py":
+            for m in re.finditer(rf"\bfunc\.{WRAP}\([^()]*\w\.\w+[^()]*\)\s*(?:[=!<>]=|<|>|\.(?:in_|like|between)\()|\b\w+__(?:date|month|day|week|week_day|hour|iexact)(?:__\w+)?=", s):
+                out.add("indexes", "column-wrapped-in-filter", f, repo.line(f, m.start()), m.group(0)[:100])
+            for m in re.finditer(r"\bor_\(", s):
+                body = s[m.end():balanced(s, m.end() - 1)]
+                if re.search(r"\bexists\(|\.(?:any|has)\(", body):
+                    out.add("indexes", "or-with-subquery", f, repo.line(f, m.start()), "or_ joins a column filter with a subquery")
+        for m in re.finditer(r"\bOR\s*:\s*\[", s):
+            if re.search(r"\b(?:some|none|every)\s*:", s[m.end():balanced(s, m.end() - 1, "[", "]")]):
+                out.add("indexes", "or-with-subquery", f, repo.line(f, m.start()), "OR joins a column filter with a relation filter")
+        for m in re.finditer(r"\bi?like\s*\(?\s*f?[\"'`]?%|\bi?like\([^,()]+,\s*[\"'`]%|\b\w+__i?contains=|\bcontains\s*:\s*\w+[^{}]*\bmode\s*:", s, re.I):
             out.add("indexes", "leading-wildcard", f, repo.line(f, m.start()), m.group(0)[:80])
         if fam(f) == "js":
             for m in re.finditer(r"(?<![\w$.])or\(", s):
@@ -408,29 +461,136 @@ def hidden_index(repo, out):
             out.add("indexes", "or-with-subquery", f, repo.line(f, m.start()), "or exists (...)")
 
 
-CACHE = re.compile(r"['\"]use cache['\"]|\bunstable_cache\(|\bcacheLife\(|\brevalidate\s*[:=]|Cache-Control|@lru_cache|@cache\b|@cached|\bcache_page\("
-                   r"|\bnew (?:LRUCache|Map)\([^)]*\)\s*;?\s*//\s*cache|\bmoka::|\bredis\.(?:get|set|setex)\(")
-INVALIDATE = re.compile(r"revalidateTag|revalidatePath|updateTag|cacheTag|tags\s*:|cache_clear|invalidate|\.del\(|expire|ttl|maxAge|max-age|no-store|cacheLife|revalidate\s*[:=]\s*\d", re.I)
+CACHE = re.compile(r"['\"]use cache(?:: \w+)?['\"]|\bunstable_cache\(|@(?:functools\.)?(?:lru_cache|cache|cached)\b|\bcache_page\(|\bmoka::|\bredis\.(?:set|hset)\(")
+BOUNDED = re.compile(r"cacheTag|cacheLife|tags\s*:|revalidate\s*:|cache_clear|time_to_live|time_to_idle|ttl|expire|maxAge|\b[EP]X\b|\bex=", re.I)
+TAG = re.compile(r"(?:cacheTag\(|\btags\s*:\s*\[)\s*([^)\]]*)")
+CLEAR = re.compile(r"(?:revalidateTag|updateTag)\(\s*([^)]*)")
+
+
+def tag_keys(text):
+    """Literal tags, up to the first ${...}, so `ficha-${id}` in one file matches `ficha-${cliente.id}` in another."""
+    return {t[1:].split("${")[0] for t in re.findall(r"[\"'`][^\"'`]+", text)}
 
 
 def cache(repo, reach, out):
-    readers = collections.defaultdict(set)
+    everything = "\n".join(repo.src[f] for f in repo.files if fam(f) == "js")
+    cleared = set().union(*(tag_keys(m.group(1)) for m in CLEAR.finditer(everything)), set())
+    by_variable = bool(re.search(r"(?:revalidateTag|updateTag)\(\s*[A-Za-z_$]", everything))
     for f in repo.files:
         s = repo.src[f]
+        reaches = lambda a, b: QUERY[fam(f)].search(s, a, b) or any(
+            reach.known(f, m.group(1)) and (reach.path(f, m.group(1)) or reach.path(f, m.group(1), "write")) for m in CALL.finditer(s, a, b))
         for m in CACHE.finditer(s):
-            if not INVALIDATE.search(s):
+            if m.group(0).endswith("("):
+                end = balanced(s, m.end() - 1)
+            else:
+                end = next((fn.b for fn in sorted(repo.fns[f], key=lambda fn: fn.a) if fn.b > m.start()), len(s))
+            text = s[m.start():end + (400 if "moka" in m.group(0) else 0)]
+            if m.group(0)[0] == "@" and not reaches(m.end(), end):
+                continue
+            if not BOUNDED.search(text):
                 out.add("cache", "cache-without-invalidation", f, repo.line(f, m.start()), m.group(0)[:60])
-        for name in {m.group(1) for m in CALL.finditer(s)} - COMMON:
-            for d in reach.resolve(f, name):
-                if d.file != f and name in reach.imported[f] and id(d) in reach.why and ENTRY.search(f) and not d.file.endswith(("x", ".vue")):
-                    readers[id(d)].add(f)
-                    readers[("fn", id(d))] = d
-    ranked = sorted(((len(v), k) for k, v in readers.items() if isinstance(k, int) and len(v) >= 4), reverse=True)[:15]
-    for n, k in ranked:
-        d = readers[("fn", k)]
-        text = repo.src[d.file][d.a:d.b]
-        if not WRITE.search(text) and not re.search(r"\bcache\(|unstable_cache|use cache", text):
-            out.add("cache", "same-read-on-many-routes", d.file, repo.line(d.file, d.a), f"{d.name} is read by {n} entry files, e.g. {', '.join(sorted(readers[k])[:3])}", n)
+            if m.group(0).startswith("unstable_cache"):
+                inner = re.match(r"unstable_cache\(\s*(?:async\s*)?\(\s*\)\s*=>(.*?),\s*\[([^\]]*)\]", text, re.S)
+                outer = next((fn for fn in repo.fns[f] if fn.a < m.start() < fn.b), None)
+                if inner and outer:
+                    head = s[outer.a:m.start()]
+                    names = re.findall(r"\b\w+\b", (re.search(r"\(([^)]*)\)", head) or [None, ""])[1])
+                    lost = [n for n in names if re.search(rf"\b{n}\b", inner.group(1)) and not re.search(rf"\b{n}\b", inner.group(2))]
+                    if lost:
+                        out.add("cache", "cache-key-misses-input", f, repo.line(f, m.start()), f"{', '.join(lost)} is read inside and is not in the key")
+        for m in TAG.finditer(s):
+            orphan = tag_keys(m.group(1)) - cleared
+            if orphan and not by_variable:
+                out.add("cache", "tag-nobody-invalidates", f, repo.line(f, m.start()), ", ".join(sorted(orphan)))
+        for m in re.finditer(r"^(?:export\s+)?const\s+(\w+)\s*=\s*new (?:Map|WeakMap)\b|^(?:pub\s+)?static\s+(\w+)\s*:[^=;]*(?:OnceCell|OnceLock|LazyLock|Lazy)<", s, re.M):
+            name = m.group(1) or m.group(2)
+            use = re.search(rf"\b{name}\s*\.\s*(?:set|get_or_init|get_or_try_init)\(", s)
+            if use and reaches(use.start(), balanced(s, use.end() - 1)) and not re.search(rf"\b{name}\.(?:clear|delete)\(", s):
+                out.add("cache", "cache-without-invalidation", f, repo.line(f, m.start()), f"{name} lives as long as the process and nothing clears it")
+        if fam(f) == "js" and re.search(r"import\s*\{[^}]*\bcache\b[^}]*\}\s*from\s*['\"]react['\"]", s):
+            for m in re.finditer(r"const\s+(\w+)\s*=\s*cache\(", s):
+                call = re.search(rf"(?<![\w$.]){m.group(1)}\(\s*[{{\[]", everything)
+                if call:
+                    out.add("cache", "request-memo-never-hits", f, repo.line(f, m.start()), f"{m.group(1)} is called with a new object, and React cache compares arguments by identity")
+
+
+EAGER = re.compile(r"select_related|prefetch_related|selectinload|joinedload|subqueryload|contains_eager|immediateload|lazy=[\"'](joined|selectin|subquery|raise)")
+BLOCKING = {
+    "py": re.compile(r"\btime\.sleep\(|\brequests\.(get|post|put|patch|delete|request)\(|\burllib\.request\.|\bsubprocess\.(run|call|check_output|check_call)\("),
+    "rs": re.compile(r"\bstd::thread::sleep\(|\bstd::fs::|\breqwest::blocking|(?<![\w:])fs::(read|write|read_to_string|read_dir|File)\b|\.wait\(\)|Command::new\([^;]*\.(output|status)\(\)(?!\s*\.await)"),
+}
+AWAITED = {
+    "js": re.compile(r"^[ \t]*(?:const|let|var)\s+(\w+|\{[^}=]*\}|\[[^\]=]*\])\s*(?::[^=\n]+)?=\s*await\s+([^\n]+?);?[ \t]*$", re.M),
+    "py": re.compile(r"^[ \t]*(\w+(?:\s*,\s*\w+)*)\s*(?::[^=\n]+)?=\s*await\s+([^\n]+?)[ \t]*$", re.M),
+    "rs": re.compile(r"^[ \t]*let\s+(?:mut\s+)?(\w+|\([^)=]*\))\s*(?::[^=\n]+)?=\s*([^\n;]+?)\.await(?:\?|\.unwrap\(\)|\.expect\([^)]*\))?;[ \t]*$", re.M),
+}
+
+
+SERIAL = re.compile(r"^[^(]*$|\b(tx|trx|transaction|conn|connection|lock|page|browser)\b|^\s*(cookies|headers|draftMode)\(|^\s*[\w.]*(exigir|require|auth|assert|ensure|guard|session|current_?user|permission|autoriz|login)", re.I)
+
+
+def serial(rhs):
+    return bool(SERIAL.search(rhs)) or rhs.count("(") != rhs.count(")") or rhs.count("{") != rhs.count("}")
+
+
+def is_async(repo, fn):
+    return bool(re.match(r"(?:pub(?:\([^)]*\))?\s+)?(?:export\s+)?(?:default\s+)?async\b|[^\n{]{0,200}=\s*async\b", repo.src[fn.file][fn.a:fn.a + 260]))
+
+
+def lazy_loads(repo, out):
+    """Python ORMs load a relation on first access: one query per item when it happens in a loop."""
+    rels = set()
+    for f in repo.files:
+        if fam(f) == "py":
+            rels |= set(re.findall(r"^\s*(\w+)\s*(?::[^=\n]*)?=\s*(?:models\.)?(?:ForeignKey|OneToOneField|ManyToManyField|relationship)\(", repo.src[f], re.M))
+    names = "|".join(map(re.escape, sorted(rels))) or r"(?!x)x"
+    for f in repo.files:
+        if fam(f) != "py":
+            continue
+        s = repo.src[f]
+        for a, b in repo.loops[f]:
+            var = re.search(r"\bfor\s+(\w+)\s+in\b", s[a:b])
+            if not var:
+                continue
+            m = re.search(rf"\b{var.group(1)}\.(?:({names})\b(?!\s*=)(?!_id)|\w+_set\b)", s[a:b])
+            fn = next((x for x in sorted(repo.fns[f], key=lambda x: x.a - x.b) if x.a <= a < x.b), None)
+            scope = s[fn.a:fn.b] if fn else s[a:b]
+            if m and not EAGER.search(scope):
+                out.add("n-plus-one", "lazy-load-in-loop", f, repo.line(f, a), f"{m.group(0)} loads on access, and nothing in this function loads it ahead")
+
+
+def async_misuse(repo, out):
+    for f in repo.files:
+        s, k = repo.src[f], fam(f)
+        inner = sorted(repo.fns[f], key=lambda x: x.b - x.a)
+        for fn in repo.fns[f]:
+            if not is_async(repo, fn):
+                continue
+            text = s[fn.a:fn.b]
+            if k in BLOCKING:
+                for m in BLOCKING[k].finditer(text):
+                    owner = next(x for x in inner if x.a <= fn.a + m.start() < x.b)
+                    if owner is fn and not re.search(r"spawn_blocking|block_in_place|to_thread|run_in_executor|run_in_threadpool", text[max(0, m.start() - 200):m.start()]):
+                        out.add("async", "blocking-call-in-async", f, repo.line(f, fn.a + m.start()), m.group(0)[:50] + " holds the executor thread, so every other task waits")
+            run, bound = [], set()
+            for m in list(AWAITED[k].finditer(text)) + [None]:
+                gap = text[run[-1].end():m.start()] if run and m else ""
+                if m and (not run or not gap.strip()) and not serial(m.group(2)) \
+                        and not set(re.findall(r"\w+", m.group(2))) & bound:
+                    run.append(m)
+                    bound |= set(re.findall(r"\w+", m.group(1)))
+                    continue
+                if len(run) >= 2:
+                    out.add("async", "awaits-in-series", f, repo.line(f, fn.a + run[0].start()), f"{len(run)} awaits in a row, and none uses the result of another", len(run))
+                run, bound = ([m], set(re.findall(r"\w+", m.group(1)))) if m and not serial(m.group(2)) else ([], set())
+
+
+def filtered_in_memory(repo, out):
+    for f in repo.files:
+        s = repo.src[f]
+        for m in re.finditer(r"\blen\(\s*[\w.]+\.objects\.[^()]*\([^()]*\)\s*\)|\bfetch_all\([^;]*\.await[^;]*;\s*(?:let\s+\w+\s*=\s*)?(\w+)\.(?:into_iter|iter)\(\)\s*\.(?:filter|find|take)\(|\.fetch_all\([^;]*\.await\??\s*\.len\(\)|\bawait\s+[^;]{0,300}?\.(?:findMany\([^;]*\)|from\([^;]*\))\s*\)\s*\.(?:filter|find|length|slice)\b", s):
+            out.add("n-plus-one", "rows-reduced-in-memory", f, repo.line(f, m.start()), "every row comes over the wire, then the code counts, filters or slices them")
 
 
 def images(repo, out):
@@ -442,38 +602,64 @@ def images(repo, out):
             if m.group(1) == "Image" and not re.search(r"next/image|astro:assets|expo-image", s):
                 continue
             where, line = s[max(0, m.start() - 400):m.start()], repo.line(f, m.start())
+            if re.search(r"\bwidth=[{\"']*1\b", tag):  # a tracking pixel
+                continue
             in_list = bool(re.search(r"\.map\(|\{#each|v-for", where))
+            imported = m.group(1) == "Image" and "next/image" in s and not re.search(r"\bwidth=", tag)
             hero = bool(re.search(r"hero|banner|header|cover|capa|topo", f, re.I)) or bool(re.search(r"hero|banner", where, re.I))
             lazy = re.search(r"loading=[{\"']*lazy", tag) or (m.group(1) == "Image" and not re.search(r"\b(priority|preload|loading)\b", tag))
             if first and hero and lazy:
                 out.add("images", "lazy-in-first-screen", f, line, "first image of a header or hero is lazy")
-            if m.group(1) == "img" and not lazy and not re.search(r"loading=|fetchpriority|\{\.\.\.", tag, re.I) and (in_list or not (first and hero)):
-                out.add("images", "eager-in-list" if in_list else "eager-image", f, line, "no loading attribute")
-            if not re.search(r"\bwidth\b|\bfill\b|aspect-|size-|\bw-\d|\{\.\.\.|\bh-\d", tag):
-                out.add("images", "image-without-size", f, line, "no width and height, so the page shifts when it loads")
+            if m.group(1) == "img" and not lazy and not re.search(r"loading=(?![{\"']*eager)|fetchpriority|\{\.\.\.", tag, re.I) and (in_list or not (first and hero)):
+                out.add("images", "eager-in-list" if in_list else "eager-image", f, line, "loads with the page")
+            if not re.search(r"(?s)\bwidth\b.*\bheight\b|\bheight\b.*\bwidth\b|(?<!-)\bfill\b|aspect-|size-|\{\.\.\.|(?<![\w-])(?:w-\d|h-[\d\[(])", tag):
+                out.add("images", "image-without-size", f, line, "the import gives the dimensions, and w-full or w-auto inside a parent that shrinks loses them: compare the box with the image held back" if imported else "no width and height, so the page shifts when it loads")
+            if m.group(1) == "Image" and "next/image" in s and not re.search(r"\bsizes=|\{\.\.\.", tag):
+                if re.search(r"(?<!-)\bfill\b", tag):
+                    out.add("images", "fill-without-sizes", f, line, "the browser assumes 100vw and downloads a larger file")
+                elif not re.search(r"\bwidth=", tag):
+                    out.add("images", "import-without-sizes", f, line, "with no sizes and no width, the file served has the full width of the imported image: compare it with the width on screen")
             first = False
 
 
 def optimistic(repo, reach, out):
+    handled = r"onError|catch\s*[({]|\.catch\(|\.erro\b|\.error\b|rollback|falh|revert|desfaz|if\s*\(\s*!|\.ok\b|toast\."
+    server = {f for f in repo.files if re.match(r"\s*['\"]use server['\"]", repo.src[f])}
     for f in repo.files:
         if fam(f) != "js":
             continue
         s = repo.src[f]
         for m in re.finditer(r"\buseOptimistic\(|\bonMutate\b", s):
-            around = s[max(0, m.start() - 200):m.start() + 5000]
-            if not re.search(r"onError|catch\s*[({]|\.erro|\.error|rollback|falh|revert|desfaz|if\s*\(!", around):
-                out.add("optimistic-ui", "optimistic-without-rollback", f, repo.line(f, m.start()), "no error branch near it")
+            fn = max((x for x in repo.fns[f] if x.a <= m.start() < x.b), key=lambda x: x.b - x.a, default=None)
+            around = s[fn.a:fn.b] if fn else s[max(0, m.start() - 200):m.start() + 5000]
+            hook = m.group(0) == "useOptimistic("
+            if not re.search(handled, around):
+                out.add("optimistic-ui", "optimistic-without-rollback", f, repo.line(f, m.start()), "the value comes back by itself, and nothing tells the person" if hook else "no onError that restores the previous value")
+            if hook and not re.search(r"startTransition|useTransition|useActionState|\baction=|formAction", s):
+                out.add("optimistic-ui", "optimistic-outside-transition", f, repo.line(f, m.start()), "the setter runs outside a transition or action, so React drops the value at once")
+            if not hook and "cancelQueries" not in around:
+                out.add("optimistic-ui", "optimistic-race", f, repo.line(f, m.start()), "onMutate without cancelQueries: a refetch in flight overwrites the optimistic value")
             verb = re.search(r"await\s+(\w+)\(|mutationFn[^\n]{0,80}", around)
             if verb and IRREVERSIBLE.search(verb.group(0)):
                 out.add("optimistic-ui", "optimistic-on-irreversible", f, repo.line(f, m.start()), verb.group(0)[:80])
-        if re.search(r"^\s*['\"]use client['\"]", s) and "useOptimistic" not in s and "onMutate" not in s:
-            for m in re.finditer(r"await\s+(\w+)\(", s):
-                if REVERSIBLE.search(m.group(1)) and re.search(r"router\.refresh\(|useTransition|isPending|setLoading|invalidateQueries", s):
-                    out.add("optimistic-ui", "waits-on-reversible-action", f, repo.line(f, m.start()), m.group(1))
-                    break
+        for m in re.finditer(r"rollbackOnError\s*:\s*false", s):
+            out.add("optimistic-ui", "optimistic-without-rollback", f, repo.line(f, m.start()), m.group(0))
+        if not re.search(r"^\s*['\"]use client['\"]", s):
+            continue
+        calls = {n for n in reach.imported[f] if any(d.file in server for d in reach.resolve(f, n))}
+        remote = re.compile(r"(?<![\w$.])(?:" + "|".join(map(re.escape, sorted(calls) + ["fetch"])) + r")\(|\b(?:axios|api|client|trpc)\.[\w.]+\(")
+        for fn in sorted(repo.fns[f], key=lambda x: x.b - x.a):
+            text = s[fn.a:fn.b]
+            setter = re.search(r"(?<![\w$.])set(?!Loading|Pending|Open|Error|Erro|Submitting|Saving|Salvando|Carregando|Is[A-Z]\w*ing|Timeout|Interval)[A-Z]\w*\(", text)
+            call = remote.search(text, setter.end(), setter.end() + 400) if setter else None
+            if call and re.search(r"\n\s*\n", text[setter.end():call.start()]):
+                call = None
+            if call and not re.search(handled, text) and "useOptimistic" not in s:
+                out.add("optimistic-ui", "optimistic-without-rollback", f, repo.line(f, fn.a + setter.start()), f"{setter.group(0)}...) runs before {call.group(0)}...) answers, and no error branch puts the old value back")
+                break
 
 
-def duplicates(repo, reach, out):
+def duplicates(repo, out):
     names = collections.Counter()
     for f in repo.all:
         base = os.path.basename(f)
@@ -542,14 +728,18 @@ def duplicates(repo, reach, out):
             out.add("two-ways", "old-way-still-used", f, repo.line(f, fn.a), f"{name} ({why}) still called in {users} files", users)
 
 
-def scan_code(repo, heat):
+def scan_code(repo, heat, two_ways=False):
     out, reach = Found(repo, heat), Reach(repo)
     n_plus_one(repo, reach, out)
+    lazy_loads(repo, out)
+    async_misuse(repo, out)
+    filtered_in_memory(repo, out)
     hidden_index(repo, out)
     cache(repo, reach, out)
     images(repo, out)
     optimistic(repo, reach, out)
-    duplicates(repo, reach, out)
+    if two_ways:
+        duplicates(repo, out)
     return out.items
 
 
@@ -558,7 +748,10 @@ def scan_code(repo, heat):
 DB_SQL = """
 with ix as (
   select i.indexrelid, i.indrelid, c.relname as index, t.relname as tbl, i.indisunique as uniq, i.indisprimary as pk,
-         i.indpred is not null as partial, pg_get_expr(i.indpred, i.indrelid) as pred, i.indexprs is not null as expr, am.amname as am,
+         i.indpred is not null as partial, pg_get_expr(i.indpred, i.indrelid) as pred, i.indexprs is not null as expr, am.amname as am, i.indisvalid as valid, c.relkind = 'I' or c.relispartition as part,
+         i.indnatts > i.indnkeyatts as includes, i.indclass::oid[] as ops, i.indcollation::oid[] as colls, i.indoption::int2[] as opts,
+         regexp_replace(pg_get_indexdef(i.indexrelid), '^CREATE (UNIQUE )?INDEX .* ON ', '') as body,
+         (select t2.typtype = 'e' or t2.typname = 'bool' from pg_attribute a2 join pg_type t2 on t2.oid = a2.atttypid where a2.attrelid = i.indrelid and a2.attnum = i.indkey[0]) as few_by_type,
          array(select a.attname from unnest(i.indkey::int2[]) with ordinality k(n, o) left join pg_attribute a
                on a.attrelid = i.indrelid and a.attnum = k.n where k.o <= i.indnkeyatts order by k.o)::text[] as cols,
          pg_relation_size(i.indexrelid) as bytes, coalesce(s.idx_scan, 0) as scans, t.reltuples::bigint as rows,
@@ -575,25 +768,47 @@ fk as (
 select json_build_object(
   'covered', (select coalesce(json_agg(json_build_object('index', a.index, 'table', a.tbl, 'cols', a.cols, 'by', b.by, 'bytes', a.bytes, 'rows', a.rows)), '[]')
      from ix a cross join lateral (select b.index || ' (' || array_to_string(b.cols, ', ') || ')' as by from ix b where b.indrelid = a.indrelid and b.indexrelid <> a.indexrelid
-       and b.am = 'btree' and not b.partial and not b.expr and b.cols[1:cardinality(a.cols)] = a.cols
-       and (cardinality(b.cols) > cardinality(a.cols) or b.uniq or a.index > b.index) order by cardinality(b.cols) limit 1) b
-     where a.am = 'btree' and not a.uniq and not a.partial and not a.expr and not a.backs_constraint),
-  'fk', (select coalesce(json_agg(json_build_object('fk', conname, 'table', tbl, 'ref', ref, 'cols', cols, 'on_delete', del, 'rows', rows)), '[]') from fk
-     where not exists (select 1 from ix where ix.indrelid = fk.conrelid and ix.cols[1] = any(fk.cols)
+       and b.valid and b.am = 'btree' and (a.body = b.body or (not a.partial and not a.expr and not a.includes and not b.partial and not b.expr and b.cols[1:cardinality(a.cols)] = a.cols
+         and b.ops[0:cardinality(a.cols) - 1] = a.ops[0:cardinality(a.cols) - 1] and b.colls[0:cardinality(a.cols) - 1] = a.colls[0:cardinality(a.cols) - 1]
+         and (cardinality(a.cols) = 1 or b.opts[0:cardinality(a.cols) - 1] = a.opts[0:cardinality(a.cols) - 1])))
+       and (not a.uniq or (b.uniq and cardinality(b.cols) = cardinality(a.cols) and (a.body !~ 'NULLS NOT DISTINCT' or b.body ~ 'NULLS NOT DISTINCT')))
+       and (cardinality(b.cols) > cardinality(a.cols) or (b.uniq and not a.uniq) or b.pk or b.backs_constraint or a.index > b.index) order by cardinality(b.cols) limit 1) b
+     where a.valid and not a.part and a.am = 'btree' and not a.backs_constraint),
+  'invalid', (select coalesce(json_agg(json_build_object('index', index, 'table', tbl, 'rows', rows)), '[]') from ix where not valid and not part),
+  'fk', (select coalesce(json_agg(json_build_object('fk', conname, 'table', tbl, 'ref', ref, 'cols', cols, 'on_delete', del, 'rows', rows,
+       'later', (select index || ' (' || array_to_string(ix.cols, ', ') || ')' from ix where ix.valid and ix.am = 'btree' and not ix.partial and ix.indrelid = fk.conrelid and fk.cols[1] = any(ix.cols) limit 1))), '[]') from fk
+     where not exists (select 1 from ix where ix.valid and ix.indrelid = fk.conrelid and ix.cols[1] = any(fk.cols)
        and (not ix.partial or ix.pred ~* '^\\(?"?\\w+"? IS NOT NULL\\)?$'))),
-  'plain', (select coalesce(json_agg(json_build_object('index', index, 'table', tbl, 'cols', cols, 'bytes', bytes, 'rows', rows, 'scans', scans,
+  'plain', (select coalesce(json_agg(json_build_object('index', index, 'table', tbl, 'cols', cols, 'bytes', bytes, 'rows', rows, 'scans', scans, 'few', few_by_type,
       'distinct', (select n_distinct from pg_stats p where p.tablename = tbl and p.attname = cols[1] limit 1),
       'top', (select most_common_freqs[1] from pg_stats p where p.tablename = tbl and p.attname = cols[1] limit 1),
       'fk', exists(select 1 from fk where fk.conrelid = ix.indrelid and fk.cols[1] = ix.cols[1]))), '[]')
-     from ix where not uniq and not partial and not expr and not backs_constraint and am = 'btree'),
+     from ix where valid and not part and not uniq and not partial and not expr and not backs_constraint and am = 'btree'),
   'expression', (select coalesce(json_agg(pg_get_indexdef(indexrelid)), '[]') from ix where expr),
-  'leading', (select coalesce(json_agg(distinct jsonb_build_array(tbl, cols[1])), '[]') from ix where cols[1] is not null),
+  'leading', (select coalesce(json_agg(distinct jsonb_build_array(tbl, cols[1])), '[]') from ix where valid and cols[1] is not null),
+  'size', pg_size_pretty(pg_database_size(current_database())),
+  'version', current_setting('server_version_num')::int,
   'columns', (select coalesce(json_agg(json_build_object('table', t.relname, 'col', p.attname, 'rows', t.reltuples::bigint, 'distinct', p.n_distinct)), '[]')
      from pg_stats p join pg_class t on t.relname = p.tablename join pg_namespace n on n.oid = t.relnamespace and n.nspname = p.schemaname
      where t.relkind = 'r' and t.reltuples >= 1000 {schema}),
-  'stats_since', (select stats_reset from pg_stat_database where datname = current_database()),
   'scans_total', (select coalesce(sum(scans), 0) from ix))
 """
+
+
+def siblings(s, i):
+    """The arguments of the call around s[i]: the filters that always come together with this one."""
+    depth, j = 0, i - 1
+    while j >= max(0, i - 3000):
+        if s[j] == ")":
+            depth += 1
+        elif s[j] == "(":
+            depth -= 1
+            if depth < 0:
+                return s[j:balanced(s, j)]
+        elif s[j] == ";" and depth == 0:
+            break
+        j -= 1
+    return ""
 
 
 def column_readers(repo):
@@ -607,6 +822,7 @@ def column_readers(repo):
             for c in re.finditer(r"(\w+)\s*:\s*\w+\(\s*(?:['\"]([\w ]+)['\"])?", body):
                 props[(m.group(1), c.group(1))] = c.group(2) or re.sub(r"([A-Z])", r"_\1", c.group(1)).lower()
     reads, plain, sites, equals = collections.Counter(), collections.Counter(), collections.defaultdict(list), collections.defaultdict(list)
+    beside, loose = collections.defaultdict(dict), collections.defaultdict(list)
     pred = re.compile(r"\b(?:eq|ne|gt|gte|lt|lte|inArray|notInArray|isNull|isNotNull|like|ilike|between|asc|desc|orderBy|groupBy|on|exists|\w*[cC]ontem\w*|\w*[sS]earch\w*)\(|sql(?:<[^>]*>)?`")
     for f in repo.files:
         s = repo.src[f]
@@ -629,29 +845,73 @@ def column_readers(repo):
                     site = f"{f}:{repo.line(f, m.start())}"
                     if site not in sites[key]:
                         sites[key].append(site)
-                    if re.match(r"(eq|inArray)\(", m.group(0)) and site not in equals[key]:
-                        equals[key].append(site)
+                    if re.match(r"(eq|inArray)\(", m.group(0)):
+                        if site not in equals[key]:
+                            equals[key].append(site)
+                        near = [(alias.get(a, a), b) for a, b in re.findall(r"\b(?:eq|inArray)\(\s*(\w+)\.(\w+)", siblings(s, m.start()))]
+                        beside[key][site] = {props[(a, b)] for a, b in near if (a, b) in props and a == t} - {key[1]}
         if not tables:
             for m in re.finditer(r"\b(?:where|and|or|on|order by|group by)\b[^;\"']{0,400}", s, re.I):
                 plain.update(set(re.findall(r"\b[a-z]\w+\b", m.group(0))))
-    return reads, plain, sites, equals, bool(tables)
+    # the same name in raw SQL or in an ORM filter this function does not resolve: a reader it cannot rule out
+    where = re.compile(r"\b(?:where|order by|group by|on)\b[^;`\"']{0,400}|\b(?:where|orderBy|filter|filter_by|exclude|order_by|get)\b\s*[:(][^;]{0,300}", re.I)
+    for f in repo.files + repo.sql:
+        if re.search(r"\b(?:pg|mysql|sqlite)Table\(", repo.src[f]):
+            continue
+        for m in where.finditer(repo.src[f]):
+            for w in set(re.findall(r"\b[a-z]\w+\b", m.group(0))):
+                loose[w].append(f"{f}:{repo.line(f, m.start())}")
+    names = collections.defaultdict(set)
+    for (t, c), col in props.items():
+        names[(tables[t], col)].add(c)
+    return reads, plain, sites, equals, bool(tables), beside, loose, names
+
+
+def deletes(repo, tables):
+    """Table -> places that delete its rows, in the ORMs and the SQL this script knows."""
+    found = collections.defaultdict(list)
+    for f in repo.files + repo.sql:
+        s = repo.src[f]
+        for m in re.finditer(r"\.delete\(\s*(\w+)|\bdelete\s+from\s+[\"']?(\w+)|\.(\w+)\.delete(?:Many)?\(", s, re.I):
+            name = next(filter(None, m.groups()))
+            for t in tables & {name, re.sub(r"([A-Z])", r"_\1", name).lower()}:
+                found[t].append(f"{f}:{repo.line(f, m.start())}")
+    return found
+
+
+def connection():
+    """Environment for psql, so the password never shows in the process list, and the place it leads to."""
+    try:
+        url = urllib.parse.urlsplit(os.environ.get("DATABASE_URL") or die("DATABASE_URL is not set; the db command needs a local database with the schema applied"))
+        url.port
+    except ValueError:
+        die("DATABASE_URL is not a valid URL; percent-encode the password")
+    given = {k: v[-1] for k, v in urllib.parse.parse_qs(url.query).items()}
+    un = lambda v: urllib.parse.unquote(v or "")
+    parts = {"PGHOST": given.get("host") or un(url.hostname), "PGHOSTADDR": given.get("hostaddr"), "PGSERVICE": given.get("service"),
+             "PGPORT": given.get("port") or str(url.port or ""), "PGUSER": given.get("user") or un(url.username),
+             "PGPASSWORD": given.get("password") or un(url.password), "PGDATABASE": given.get("dbname") or un(url.path[1:]), "PGSSLMODE": given.get("sslmode")}
+    env = {**os.environ, **{k: v for k, v in parts.items() if v}, "PGOPTIONS": "-c default_transaction_read_only=on -c statement_timeout=30000"}
+    away = [h for k in ("PGHOST", "PGHOSTADDR", "PGSERVICE") for h in env.get(k, "").split(",") if h not in ("localhost", "127.0.0.1", "::1", "") and not h.startswith("/")]
+    if away and os.environ.get("STAMP_OUT_REMOTE_DB") != "1":
+        die(f"the database host is {away[0]}, not this machine. Reading it needs the user's request; then set STAMP_OUT_REMOTE_DB=1")
+    return env, f"database {env.get('PGDATABASE', '')} on {env.get('PGHOST') or 'the local socket'}"
 
 
 def scan_db(repo, schema):
-    url = os.environ.get("DATABASE_URL") or die("DATABASE_URL is not set; the db command needs a local database with the schema applied")
-    host = re.sub(r"^\w+://(?:[^@/]*@)?([^:/?]*).*", r"\1", url)
-    if host not in ("localhost", "127.0.0.1", "[", "::1", "") and not os.environ.get("STAMP_OUT_REMOTE_DB"):
-        die(f"the database host is {host}, not this machine. Reading it needs the user's request; then set STAMP_OUT_REMOTE_DB=1")
-    env = {**os.environ, "PGOPTIONS": "-c default_transaction_read_only=on -c statement_timeout=30000"}
+    env, where = connection()
     clause = f"and n.nspname = '{schema}'" if re.fullmatch(r"\w+", schema or "") else ""
-    data = json.loads(run(["psql", url, "-XqAt", "-c", DB_SQL.format(schema=clause)], env=env))
-    reads, plain, sites, equals, drizzle = column_readers(repo)
+    data = json.loads(run(["psql", "-XqAt", "-c", DB_SQL.format(schema=clause)], env=env))
+    reads, plain, sites, equals, drizzle, beside, loose, names = column_readers(repo)
     items = []
 
     def add(signal, table, name, evidence, rows):
         items.append({"class": "indexes", "signal": signal, "file": f"db:{table}", "line": 0, "name": name, "evidence": evidence,
                       "count": 1, "rows": rows, "commits": 0, "fixes": 0, "one_off": False, "snippet": ""})
     leading = {tuple(x) for x in data["leading"]}
+    leading_of = collections.defaultdict(set)
+    for t, c in leading:
+        leading_of[t].add(c)
     for x in data["columns"]:
         key = (x["table"], x["col"])
         share = 1 / x["distinct"] if x["distinct"] > 0 else -1 / (x["distinct"] * x["rows"]) if x["distinct"] else 1
@@ -659,12 +919,18 @@ def scan_db(repo, schema):
             places = list(dict.fromkeys(equals[key]))
             add("filter-without-index", x["table"], x["col"], f"compared by equality in {len(places)} places, and no index starts with it; {x['rows']} rows, {100 * share:.2g}% per value; {', '.join(places[:5])}", x["rows"])
     covered = set()
+    killed = deletes(repo, {x["ref"] for x in data["fk"]})
+    for x in data["invalid"]:
+        covered.add(x["index"])
+        add("invalid-index", x["table"], x["index"], "left by a failed CREATE INDEX CONCURRENTLY: it is written and never read", x["rows"])
     for x in data["covered"]:
         covered.add(x["index"])
-        add("index-covered-by-another", x["table"], x["index"], f"({', '.join(x['cols'])}) is a prefix of {x['by']}; {x['bytes'] // 1024} kB", x["rows"])
+        add("index-covered-by-another", x["table"], x["index"], f"({', '.join(c or 'expression' for c in x['cols'])}) is served by {x['by']}; {x['bytes'] // 1024} kB", x["rows"])
     for x in data["fk"]:
         rule = {"a": "no action", "r": "restrict", "c": "cascade", "n": "set null", "d": "set default"}[x["on_delete"]]
-        add("fk-without-index", x["table"], x["fk"], f"({', '.join(x['cols'])}) references {x['ref']}, on delete {rule}; {x['rows']} rows", x["rows"])
+        add("fk-without-index", x["table"], x["fk"], f"({', '.join(x['cols'])}) references {x['ref']}, on delete {rule}; {x['rows']} rows"
+            + (f"; {x['later']} has it in a later column" + (", which 18+ can skip-scan when the first column has few values: measure it" if data["version"] >= 180000 else "") if x["later"] else "")
+            + (f"; the parent is deleted at {', '.join(killed[x['ref']][:3])}" if killed[x["ref"]] else "; no delete of the parent found in the code"), x["rows"])
     for x in data["plain"]:
         if x["index"] in covered or x["fk"]:
             continue
@@ -672,12 +938,21 @@ def scan_db(repo, schema):
         n = reads[(x["table"], col)] if drizzle else plain[col]
         used = f"; {x['scans']} scans" if data["scans_total"] > 10000 else ""
         spread = f"{x['distinct']:g} distinct, most common {100 * (x['top'] or 0):.0f}% of rows" if x["distinct"] is not None else "no statistics"
+        key = (x["table"], col)
+        few = x["few"] or x["distinct"] is not None and 0 < x["distinct"] <= 5 and (x["top"] or 0) > 0.5
+        better = leading_of[x["table"]] - {col} - {p["cols"][0] for p in data["plain"] if p["table"] == x["table"] and p["few"]}
+        guarded = beside[key] and len(beside[key]) == len(sites[key]) and all(cols & better for cols in beside[key].values())
         if n == 0:
-            add("index-no-query-reads", x["table"], x["index"], f"({', '.join(x['cols'])}): no filter, join or sort on {col} in the code; {spread}{used}", x["rows"])
-        elif x["distinct"] is not None and 0 < x["distinct"] <= 5 and (x["top"] or 0) > 0.5 and len(x["cols"]) == 1:
-            add("index-low-selectivity", x["table"], x["index"], f"({col}): {n} uses in the code; {spread}{used}; {', '.join(sites[(x['table'], col)][:4])}", x["rows"])
+            seen = list(dict.fromkeys(p for w in {col} | names[key] for p in loose[w]))
+            add("index-no-query-reads", x["table"], x["index"], f"({', '.join(x['cols'])}): no filter, join or sort on {col} in the code; {spread}{used}"
+                + (f"; the bare name appears in {len(seen)} filters, such as {', '.join(seen[:4])}: rule them out" if seen else ""), x["rows"])
+        elif len(x["cols"]) == 1 and guarded:
+            add("index-beside-a-better-one", x["table"], x["index"], f"({col}): every filter on it also compares a column that has its own index; {spread}{used}; {', '.join(sites[key][:4])}", x["rows"])
+        elif len(x["cols"]) == 1 and few:
+            add("index-low-selectivity", x["table"], x["index"], f"({col}): {n} uses in the code{', boolean or enum' if x['few'] else ''}; {spread}{used}; {', '.join(sites[key][:4])}", x["rows"])
         elif n <= 3:
-            add("index-weakly-read", x["table"], x["index"], f"({', '.join(x['cols'])}): check that one of these can use it: {', '.join(sites[(x['table'], col)][:4]) or str(n) + ' mentions in SQL'}; {spread}{used}", x["rows"])
+            add("index-weakly-read", x["table"], x["index"], f"({', '.join(x['cols'])}): check that one of these can use it: {', '.join(sites[key][:4]) or str(n) + ' mentions in SQL'}; {spread}{used}", x["rows"])
+    print(f"{where}, {data['size']}, Postgres {data['version'] // 10000}")
     return items, data
 
 
@@ -701,15 +976,51 @@ def order(items):
                                         -(i["commits"] * (1 + i["fixes"])), -i.get("rows", 0), i["file"], i["line"]))
 
 
-def store(out, kind, items):
+def own_line(i):
+    m = re.search(rf"(?m)^{i['line']}: (.*)$", i["snippet"])
+    return re.sub(r"\s+", " ", m.group(1)).strip() if m else ""
+
+
+def store(out, kind, items, head):
+    """A candidate that did not change keeps its id, so its verdict survives a new scan."""
     os.makedirs(out, exist_ok=True)
-    for n, i in enumerate(order(items), 1):
-        i["id"] = f"{kind[0]}{n}"
-    path = os.path.join(out, f"{kind}.jsonl")
-    with open(path, "w", encoding="utf-8") as fh:
-        for i in order(items):
-            fh.write(json.dumps(i, ensure_ascii=False) + "\n")
+    old, times = {}, collections.Counter()
+
+    def same(i, seen):
+        # the line and what follows it: two loops with the same header are told apart by their bodies
+        body = re.sub(r"(?m)^\d+: ", "", i["snippet"].partition(f"\n{i['line']}: ")[2])[:200]
+        key = (i["signal"], i["file"], i.get("name"), own_line(i), body)
+        seen[key] += 1
+        return (*key, seen[key])
+    for i in sorted(lines(out, kind), key=lambda i: i["line"]):
+        old[same(i, times)] = i["id"]
+    last = max((int(x[1:]) for x in old.values()), default=0)
+    again, seen = {}, collections.Counter()
+    for i in sorted(items, key=lambda i: i["line"]):
+        again[id(i)] = old.get(same(i, seen))
+    for i in order(items):
+        i["id"], i["head"] = again[id(i)], head
+        if not i["id"]:
+            last += 1
+            i["id"] = f"{kind[0]}{last}"
+    path, live = os.path.join(out, f"{kind}.jsonl"), {i["id"] for i in items}
+    kept = [r for r in lines(out, "ledger") if r["id"][0] != kind[0] or r["id"] in live]
+    gone = {r["id"] for r in lines(out, "ledger")} - {r["id"] for r in kept}
+    if gone:
+        print(f"no longer in the code, verdicts dropped: {', '.join(sorted(gone))}")
+    for target, rows in ((path, order(items)), (os.path.join(out, "ledger.jsonl"), kept)):
+        with open(target, "w", encoding="utf-8") as fh:
+            fh.writelines(json.dumps(r, ensure_ascii=False) + "\n" for r in rows)
     return path
+
+
+def lines(out, name):
+    path = os.path.join(out, f"{name}.jsonl")
+    return [json.loads(l) for l in open(path, encoding="utf-8")] if os.path.exists(path) else []
+
+
+def place(i):
+    return f"{i['file']}:{i['line']}" if i["line"] else f"{i['file']} {i.get('name', '')}"
 
 
 def summary(items, path, per=3):
@@ -720,12 +1031,23 @@ def summary(items, path, per=3):
         off = sum(i["one_off"] for i in g)
         print(f"{cls}/{signal}: {len(g)}" + (f" ({off} in one-off scripts)" if off else ""))
         for i in g[:per]:
-            where = f"{i['file']}:{i['line']}" if i["line"] else f"{i['file']} {i.get('name', '')}"
-            print(f"  {i['id']} {where}  {i['evidence'][:150]}")
+            print(f"  {i['id']} {place(i)}  {i['evidence'][:150]}")
     print(f"\n{len(items)} candidates in {path}. A candidate is a place to look, not a finding.")
 
 
 def inventory(repo):
+    deps = "\n".join(open(os.path.join(repo.root, f), encoding="utf-8", errors="replace").read() for f in repo.all
+                     if re.search(r"(^|/)(package\.json|pyproject\.toml|requirements[\w-]*\.txt|Cargo\.toml)$", f) and not SKIP.search(f))
+    kinds = {fam(f) for f in repo.files}
+    stack = [("postgres", repo.sql or re.search(r"\b(drizzle-orm|prisma|postgres|pg|kysely|sqlx|diesel|psycopg\d?|asyncpg|sqlalchemy|django)\b", deps, re.I)),
+             ("typescript", "js" in kinds), ("next", re.search(r'"next"\s*:', deps)), ("web-ui", repo.markup), ("python", "py" in kinds), ("rust", "rs" in kinds)]
+    print("read: " + (", ".join(f"references/{name}.md" for name, hit in stack if hit) or "no reference fits this stack"))
+    quiet = collections.defaultdict(list)
+    for f in repo.files:
+        for m in re.finditer(r"(?:disable|ignore|allow|noqa)[^\n]*?\b(no-await-in-loop|no-img-element|exhaustive-deps|await_holding_lock|large_futures|ASYNC\d+)", repo.raw[f]):
+            quiet[m.group(1)].append(f"{f}:{repo.line(f, m.start())}")
+    for rule, at in quiet.items():
+        print(f"suppressed {rule} ({len(at)}): " + ", ".join(at[:6]) + (" ..." if len(at) > 6 else ""))
     want = [("agent rules", r"(^|/)(CLAUDE|AGENTS|CONTRIBUTING)\.md$|\.cursor/rules/"),
             ("lint and types", r"(^|/)(\.?(oxlint|eslint|biome|ruff|clippy|golangci|semgrep|stylelint|sgconfig)[\w.-]*|tsconfig[\w.]*json|\.dependency-cruiser\.\w+|mypy\.ini)$"),
             ("custom rules", r"(^|/)(lint|eslint-rules|rules)/[^/]+\.(ts|js|mjs|cjs|ya?ml|py)$"),
@@ -744,6 +1066,14 @@ def inventory(repo):
         print("not parsed, search by hand: " + ", ".join(f"{n} {e}" for e, n in rest.most_common()))
 
 
+def known(items):
+    """Signal -> the lines that carry it, so ten removed and ten added do not read as nothing happened."""
+    seen = collections.defaultdict(collections.Counter)
+    for i in items:
+        seen[i["signal"]][own_line(i) or i["evidence"]] += 1
+    return seen
+
+
 def spread(root, since, exclude, now):
     rev = run(["git", "rev-list", "-1", f"--before={since}", "HEAD"], cwd=root).strip()
     if not rev:
@@ -754,107 +1084,269 @@ def spread(root, since, exclude, now):
         tar.wait()
         files = [os.path.relpath(os.path.join(d, f), tmp) for d, _, fs in os.walk(tmp) for f in fs]
         before = Repo(tmp, exclude, files)
-        then, size = collections.Counter(i["signal"] for i in scan_code(before, {})), len(before.files)
-    count = collections.Counter(i["signal"] for i in now)
-    return rev[:9], size, {s: (then[s], count[s]) for s in sorted(set(then) | set(count))}
+        then, size = known(scan_code(before, {})), len(before.files)
+    count = known(now)
+    return rev[:9], size, {s: [sum(c.values()) for c in (then[s], count[s], count[s] - then[s], then[s] - count[s])] for s in sorted(set(then) | set(count))}
 
 
-def batch(out, by, size, agents, only, one_off):
-    items = []
-    for kind in ("code", "db"):
-        p = os.path.join(out, f"{kind}.jsonl")
-        if os.path.exists(p):
-            items += [json.loads(l) for l in open(p, encoding="utf-8")]
-    if not items:
+FACTS = {"index-covered-by-another", "invalid-index", "fk-without-index"}
+STATES = ("proved", "owner", "dropped", "unproven")
+
+
+def candidates(out):
+    """Id -> candidate, and id -> the ids that share its cause: one verdict covers them."""
+    items = lines(out, "code") + lines(out, "db")
+    if len({i["head"] for i in items}) > 1:
+        die("code and db were scanned at different commits; run both again")
+    causes = collections.defaultdict(list)
+    for i in order(items):
+        causes[(i["signal"], i.get("cause") or i["id"])].append(i["id"])
+    return {i["id"]: i for i in items}, {x: group for group in causes.values() for x in group}
+
+
+def batch(out, size, agents, only, one_off):
+    by_id, together = candidates(out)
+    if not by_id:
         die("no candidates yet; run code or db first, with the same --out")
-    items = [i for i in items if not only or i["signal"] in only or i["class"] in only]
+    items = [i for i in order(by_id.values()) if not only or i["signal"] in only or i["class"] in only]
+    facts = [i["id"] for i in items if i["signal"] in FACTS]
     skipped = [] if one_off else [i for i in items if i["one_off"]]
-    queues = collections.defaultdict(collections.deque)
-    for i in order([i for i in items if one_off or not i["one_off"]]):
-        queues[i["signal"]].append(i)
-    # database candidates are one line each, so they all go, in place of one code batch
-    items = [i for i in items if i["file"].startswith("db:")]
-    room = size * max(1, agents - bool(items)) + len(items)
-    queues = {s: q for s, q in queues.items() if not q[0]["file"].startswith("db:")}
-    while len(items) < room and any(queues.values()):
-        for q in list(queues.values()):
-            if q and len(items) < room:
-                items.append(q.popleft())
-    left = {s: len(q) for s, q in queues.items() if q}
-    key = (lambda i: "db" if i["file"].startswith("db:") else i["class"]) if by == "class" else (lambda i: "/".join(i["file"].split("/")[:3]))
-    groups = collections.defaultdict(list)
+    queues, seen = collections.defaultdict(collections.deque), set()
     for i in items:
-        groups[key(i)].append(i)
-    packs = []
-    for k in sorted(groups, key=lambda k: -len(groups[k])):
-        g = sorted(groups[k], key=lambda i: i["signal"]) if by == "class" else groups[k]
-        step = len(g) if k == "db" else size
-        packs += [[k, g[n:n + step]] for n in range(0, len(g), step)]
+        if i["signal"] not in FACTS and (one_off or not i["one_off"]) and i["id"] not in seen:
+            group = [x for x in together[i["id"]] if one_off or not by_id[x]["one_off"]]
+            seen.update(group)
+            queues[i["signal"]].append(group)
+    # database candidates are one line each, so they all go, in place of one code batch
+    packs = [["db", [g for s in list(queues) if by_id[queues[s][0][0]]["file"].startswith("db:") for g in queues.pop(s)]]]
+    room, chosen = size * max(1, agents - bool(packs[0][1])), collections.defaultdict(list)
+    while room > 0 and any(queues.values()):
+        for q in queues.values():
+            if q and room > 0:
+                g = q.popleft()
+                chosen[by_id[g[0]]["class"]].append(g)
+                room -= 1
+    for cls in chosen:
+        g = sorted(chosen[cls], key=lambda g: by_id[g[0]]["signal"])
+        packs += [[cls, g[n:n + size]] for n in range(0, len(g), size)]
     merged = []
-    for k, g in sorted(packs, key=lambda p: -len(p[1])):
-        fits = [m for m in merged if len(m[1]) + len(g) <= size]
+    for cls, g in sorted((p for p in packs if p[1]), key=lambda p: -len(p[1])):
+        fits = [m for m in merged if len(m) + len(g) <= size]
         if fits:
-            fits[-1][1].extend(g)
+            fits[-1].extend(g)
         elif len(merged) < agents:
-            merged.append([k, list(g)])
+            merged.append(list(g))
         else:
-            for i in g:
-                min(merged, key=lambda m: len(m[1]))[1].append(i)
+            for one in g:
+                min(merged, key=len).append(one)
     for old in os.listdir(out):
         if old.startswith("batch-"):
             os.remove(os.path.join(out, old))
-    for n, (k, g) in enumerate(merged, 1):
+    with open(os.path.join(out, "batches.json"), "w", encoding="utf-8") as fh:
+        json.dump([{g[0]: g for g in groups} for groups in merged], fh)
+    for n, groups in enumerate(merged, 1):
         path = os.path.join(out, f"batch-{n}.md")
         with open(path, "w", encoding="utf-8") as fh:
-            for i in g:
-                where = f"{i['file']}:{i['line']}" if i["line"] else f"{i['file']} {i.get('name', '')}"
-                fh.write(f"## {i['id']} {i['class']}/{i['signal']}\n{where} (commits {i['commits']}, fixes {i['fixes']}{', one-off script' if i['one_off'] else ''})\n{i['evidence']}\n")
+            for g in groups:
+                i = by_id[g[0]]
+                fh.write(f"## {i['id']} {i['class']}/{i['signal']}\n{place(i)} (commits {i['commits']}, fixes {i['fixes']}{', one-off script' if i['one_off'] else ''})\n{i['evidence']}\n")
+                if len(g) > 1:
+                    fh.write(f"same cause, {i['cause']}: " + ", ".join(f"{x} {place(by_id[x])}" for x in g[1:]) + "\n")
                 if i["snippet"]:
                     fh.write(f"```\n{i['snippet']}\n```\n")
                 fh.write("\n")
-        print(f"{path}  {len(g)} candidates  {', '.join(sorted({i['class'] for i in g}))}")
+        print(f"{path}  {len(groups)} causes, {sum(map(len, groups))} places  {', '.join(sorted({by_id[g[0]]['class'] for g in groups}))}")
+    if facts:
+        print(f"catalog facts, no judge needed, close them in the proof step: {', '.join(facts)}")
+    left = {s: sum(map(len, q)) for s, q in queues.items() if q}
     if left:
-        print(f"NOT JUDGED, over the cap of {agents} agents x {size}: " + ", ".join(f"{n} {s}" for s, n in sorted(left.items())) + ". Put this line in the report.")
+        print(f"not judged, over the cap of {agents} agents x {size}: " + ", ".join(f"{n} {s}" for s, n in sorted(left.items())))
     if skipped:
-        print(f"NOT JUDGED, one-off scripts: {len(skipped)}. Add --one-off to include them.")
+        print(f"not judged, one-off scripts: {len(skipped)}. Add --one-off to include them.")
+
+
+def ledger(out):
+    """Id -> [verdict, reason, state, note]. The last line about an id wins."""
+    book = {}
+    for r in lines(out, "ledger"):
+        row = book.setdefault(r["id"], ["", "", "", ""])
+        row[2 * ("state" in r):] = [r["state"], r["note"]] if "state" in r else [r["verdict"], r["note"], "", ""]
+    return book
+
+
+def record(out, rows):
+    # one write call, because the judges run at the same time
+    with open(os.path.join(out, "ledger.jsonl"), "a", encoding="utf-8") as fh:
+        fh.write("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows))
+
+
+def batches(out):
+    """One dict per batch: the id in the heading -> the ids that heading speaks for."""
+    path = os.path.join(out, "batches.json")
+    if not os.path.exists(path):
+        return []
+    with open(path, encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+def judge(out, text, number):
+    by_id, together = candidates(out)
+    said = {m.group(1): (m.group(2), m.group(3).strip()) for m in re.finditer(r"^\W*([cdx]\d+)\W*\|\W*(finding|recheck|exception|wrong)\b\W*\|([^\n]*)", text, re.M)}
+    unread = [l for l in text.splitlines() if re.match(r"\W*[cdx]\d+\b", l) and re.search(r"[cdx]\d+", l)[0] not in said]
+    if unread:
+        die("nothing recorded, write one id per line as id | verdict | reason: " + "; ".join(l[:60] for l in unread))
+    unknown = [x for x in said if x[0] != "x" and x not in by_id]
+    if unknown or not said:
+        die(f"no such candidate: {', '.join(unknown)}" if unknown else "no verdict read; write one per line: id | verdict | reason")
+    packs, book = batches(out), ledger(out)
+    if number is not None and not 0 < number <= len(packs):
+        die(f"there is no batch {number}")
+    mine = {x for g in packs[number - 1].values() for x in g} if number else set(by_id)
+    other = [x for x in said if x[0] != "x" and x not in mine]
+    if other:
+        die(f"nothing recorded, not in batch {number}: {', '.join(other)}")
+    settled = {x for x, r in book.items() if r[2]}
+    late = [x for x, (v, _) in said.items() if x in settled and v in ("exception", "wrong")]
+    if late:
+        die(f"nothing recorded, already settled with a measurement: {', '.join(late)}; change it with close")
+    heads = {h: g for p in packs for h, g in p.items()} or {g[0]: g for g in together.values()}
+    # a place with a verdict of its own, or a measurement, keeps it when the heading speaks
+    own = set(said) | settled | {r["id"] for r in lines(out, "ledger") if r.get("own")}
+    record(out, [{"id": x, "verdict": v, "note": why, "own": x == lead} for lead, (v, why) in said.items() for x in heads.get(lead, [lead]) if x == lead or x not in own])
+    print(f"{len(said)} verdicts recorded")
+    missing = mine - set(ledger(out)) if number else ()
+    if missing:
+        die("still without a verdict: " + ", ".join(sorted(missing)))
+
+
+def close(out, ids, state, note):
+    by_id, _ = candidates(out)
+    book, rows = ledger(out), []
+    if state not in STATES:
+        die(f"{state} is not one of {', '.join(STATES)}")
+    if len(note) < 8 or state != "unproven" and not re.search(r"\d", note):
+        die("the note needs the number measured or counted in this run" if state != "unproven" else "the note says what is missing")
+    for lead in filter(None, ids.split(",")):
+        if lead not in book and lead not in by_id:
+            die(f"no such candidate: {lead}")
+        i = by_id.get(lead, {})
+        query = i.get("class") in ("n-plus-one", "indexes") and not re.match(r"index-|invalid-|fk-", i["signal"])
+        if state == "proved" and query and "new index" not in note and not re.search(r"\bkeys ([1-9]\d*)/\1\b", note):
+            die(f"{lead}: say on how many of all the real keys the old and the new query returned the same rows, as in `keys 5120/5120`, since a sample hides the key that breaks; or `new index` when the query stays as it is")
+        rows.append({"id": lead, "state": state, "note": note})
+    record(out, rows)
+    print(f"{len(rows)} settled as {state}")
+
+
+def report(out, excused):
+    by_id, _ = candidates(out)
+    book = ledger(out)
+    if excused:
+        for x, (verdict, reason, state, _) in sorted(book.items(), key=lambda r: r[1][0]):
+            if verdict in ("exception", "wrong") and not state:
+                print(f"{x} {verdict} {by_id[x]['signal'] if x in by_id else ''} {place(by_id[x]) if x in by_id else ''} | {reason}")
+    for x, i in by_id.items():
+        if i["signal"] in FACTS and not book.get(x, [""])[0]:
+            book[x] = ["finding", i["evidence"], *book.get(x, ["", "", "", ""])[2:]]
+    due = {x: r for x, r in book.items() if r[0] in ("finding", "recheck") or r[2]}
+    waiting = [x for x, r in due.items() if not r[2]]
+    sent = {x for p in batches(out) for g in p.values() for x in g}
+    if sent & set(by_id) - set(book):
+        die("in a batch and never judged: " + ", ".join(sorted(sent & set(by_id) - set(book))))
+    if waiting:
+        die(f"{len(waiting)} of {len(due)} still open, settle them with close: " + ", ".join(waiting))
+    rows = collections.defaultdict(list)
+    for x, (verdict, reason, state, note) in due.items():
+        i = by_id.get(x)
+        rows[(STATES.index(state), i["class"] + "/" + i["signal"] if i else "by hand", "recheck" if verdict == "recheck" else "", note)].append(f"{x} {place(i) if i else reason}")
+    print("| State | Signal | Places | Evidence |\n|---|---|---|---|")
+    for (state, signal, again, note), at in sorted(rows.items()):
+        print(f"| {STATES[state]}{' (' + again + ')' if again else ''} | {signal} | {'<br>'.join(at)} | {note} |")
+    count = collections.Counter(r[2] or r[0] for r in book.values())
+    count["not judged"] = len(set(by_id) - set(book))
+    print(f"\n{len(by_id)} candidates from the script, {sum(x not in by_id for x in book)} by hand: " + ", ".join(f"{n} {s}" for s, n in count.most_common() if n))
+
+
+LITERAL = re.compile(r"/\*.*?\*/|--[^\n]*|\"[^\"]*\"|\$([A-Za-z_]\w*|)\$.*?\$\1\$|\b[eE]'(?:[^'\\]|\\.|'')*'|'(?:[^']|'')*'|\b(?<!\$)\d+(?:\.\d+)?\b", re.S)
+
+
+def masked(sql):
+    """The statement without its values, which are real data. What cannot be read for sure is cut."""
+    if re.search(r"/\*(?:(?!\*/).)*/\*", sql, re.S):  # a comment inside a comment
+        sql = sql.partition("/*")[0]
+    sql = LITERAL.sub(lambda m: m[0] if m[0][0] == '"' else "?", sql)
+    return re.sub(r"\s+", " ", re.split(r"'|\$\$", sql)[0])
+
+
+def live(text, top):
+    """auto_explain writes one JSON plan per statement; how often each ran shows N+1 and repeats in any language."""
+    runs = collections.defaultdict(list)
+    for m in re.finditer(r"duration: ([\d.]+) ms  plan:\s*", text):
+        try:
+            plan = json.JSONDecoder().raw_decode(re.sub(r"\n\t", "\n", text[m.end():m.end() + 400000]))[0]
+        except ValueError:
+            continue
+        # masked also because an inlined id would make each run look like another statement
+        runs[masked(plan["Query Text"])].append((float(m.group(1)), plan))
+    if not runs:
+        die("no JSON plan in the log; set auto_explain.log_format = json and auto_explain.log_min_duration = 0")
+
+    def nodes(n):
+        yield n
+        for c in n.get("Plans", []):
+            yield from nodes(c)
+    for sql, seen in sorted(runs.items(), key=lambda kv: -len(kv[1]) * (1 + sum(t for t, _ in kv[1])))[:top]:
+        hidden = any("$1" in p["Query Text"] and "Query Parameters" not in p for _, p in seen)
+        same = "?" if hidden else len(seen) - len({(p["Query Text"], p.get("Query Parameters")) for _, p in seen})
+        used = {n.get("Index Name") or f"SEQ {n['Relation Name']} drops {n.get('Rows Removed by Filter', '?')}" for n in nodes(seen[-1][1]["Plan"]) if "Index Name" in n or n["Node Type"] == "Seq Scan"}
+        print(f"{len(seen):4}x, {same} identical, {sum(t for t, _ in seen):.1f} ms  {sql[:160]}  [{', '.join(sorted(used))}]")
+    print(f"{len(runs)} distinct statements. A count that follows the size of the list is N+1; identical runs in one request are a repeated read.")
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("command", choices="inventory hotspots code db spread batch".split())
+    p.add_argument("command", choices="inventory code db live spread batch judge close report".split())
+    p.add_argument("args", nargs="*")
     p.add_argument("--root", default=".")
     p.add_argument("--since", default="90.days")
     p.add_argument("--out")
     p.add_argument("--exclude", action="append", default=[])
     p.add_argument("--schema", default="public")
+    p.add_argument("--two-ways", action="store_true")
     p.add_argument("--top", type=int, default=25)
-    p.add_argument("--by", choices=("class", "folder"), default="class")
     p.add_argument("--size", type=int, default=30)
     p.add_argument("--agents", type=int, default=4)
+    p.add_argument("--batch", type=int)
     p.add_argument("--one-off", action="store_true")
+    p.add_argument("--exceptions", action="store_true")
     p.add_argument("--only", default="")
     a = p.parse_args()
+    if a.command == "live":
+        return live(sys.stdin.read(), a.top)
     root = run(["git", "rev-parse", "--show-toplevel"], cwd=a.root).strip()
     cache_home = os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")
     out = a.out or os.path.join(cache_home, "stamp-out", os.path.basename(root) + "-" + hashlib.sha1(root.encode()).hexdigest()[:6])
-    if a.command == "hotspots":
-        ranked = sorted(heat(root, a.since).items(), key=lambda kv: -(kv[1][0] * (1 + kv[1][1])))
-        ranked = [(f, h) for f, h in ranked if lang(f) and not SKIP.search(f) and not TEST.search(f) and os.path.exists(os.path.join(root, f))]
-        for f, (n, fixes) in ranked[:a.top]:
-            print(f"{n:4} commits {fixes:3} fixes  {f}")
-        return
     if a.command == "batch":
-        batch(out, a.by, a.size, a.agents, set(filter(None, a.only.split(","))), a.one_off)
-        return
-    repo = Repo(root, a.exclude)
+        return batch(out, a.size, a.agents, set(filter(None, a.only.split(","))), a.one_off)
+    if a.command == "judge":
+        return judge(out, sys.stdin.read(), a.batch)
+    if a.command == "close":
+        return close(out, *a.args[:2], " ".join(a.args[2:])) if len(a.args) > 2 else die("close needs the ids, the state and a note")
+    if a.command == "report":
+        return report(out, a.exceptions)
+    repo, head = Repo(root, a.exclude), run(["git", "rev-parse", "--short", "HEAD"], cwd=root).strip()
     if a.command == "inventory":
+        for name in os.listdir(out) if os.path.isdir(out) else ():
+            if re.match(r"(ledger|code|db)\.jsonl$|batches\.json$|batch-\d+\.md$", name):
+                os.replace(os.path.join(out, name), os.path.join(out, "last-" + name))
+                print(f"new run: {name} is now last-{name}")
         inventory(repo)
     elif a.command == "code":
-        items = scan_code(repo, heat(root, a.since))
-        summary(items, store(out, "code", items))
+        items = scan_code(repo, heat(root, a.since), a.two_ways)
+        summary(items, store(out, "code", items, head))
     elif a.command == "db":
         items, data = scan_db(repo, a.schema)
-        summary(items, store(out, "db", items))
+        summary(items, store(out, "db", items, head))
         if data["expression"]:
             print("expression indexes that already serve a wrapped column:\n  " + "\n  ".join(data["expression"]))
         if data["scans_total"] <= 10000:
@@ -862,8 +1354,8 @@ def main():
     else:
         rev, size, rows = spread(root, a.since, a.exclude, scan_code(repo, {}))
         print(f"signal counts at {rev} ({size} files) and now ({len(repo.files)} files)")
-        for s, (then, now) in rows.items():
-            print(f"  {s}: {then} -> {now}")
+        for s, (then, now, new, gone) in rows.items():
+            print(f"  {s}: {then} -> {now} (+{new} -{gone})")
 
 
 if __name__ == "__main__":
