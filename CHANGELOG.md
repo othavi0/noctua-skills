@@ -5,6 +5,12 @@ Sem versionamento por tag ainda, este arquivo acompanha o `main`.
 
 ## [Unreleased]
 
+- `browse-up`: comando `reclaim` no `dev-up.cjs`. Com menos de 4 GiB de memória
+  disponível, ele para os servidores que ninguém usa há 2 h, do mais parado para o
+  mais recente, até caber, e imprime `RECLAIMED` com a porta e a pasta de cada um.
+  O `serve` e o `up` fazem o mesmo antes de subir outro. `DEV_UP_ROOM_GB` e
+  `DEV_UP_IDLE_MIN` mudam os limites, e `DEV_UP_IDLE_MIN=0` desliga.
+
 - `nuvem`: build e E2E passam a rodar numa sessão do Claude Code na nuvem, que tem
   cerca de 16 GB e clona a branch do GitHub. O `scripts/cloud.sh` abre a sessão
   (`open`), manda a rodada seguinte (`say`) e recusa commit que não está no GitHub.

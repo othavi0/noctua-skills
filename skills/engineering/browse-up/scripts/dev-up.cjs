@@ -68,6 +68,13 @@
 //                         NO_COOKIE http=N | CMD_FAILED exit=N | FREE (nothing listens), exit 1
 //   gc                    delete the files of ports that are down and untouched for 7 days
 //                         (DEV_UP_GC_DAYS): REMOVED port=N lines, then GC removed=N kept=N days=N
+//   reclaim               when less than 4 GiB of memory is available (DEV_UP_ROOM_GB), stop the
+//                         servers serve started that nobody used for 2 h (DEV_UP_IDLE_MIN, 0 never
+//                         stops one), the longest idle first, until there is room: RECLAIMED port=P
+//                         idle=Nmin dir=D lines, then ROOM available=N.NGiB. In use means a line in
+//                         PORT.log, a prompt in the session that owns it, or a live watcher. A
+//                         server whose log has no request line stays up: its silence says nothing.
+//                         serve does the same before it starts a server
 //   unwatched             for the UserPromptSubmit hook: this session's dead servers, and the errors
 //                         logged since the last prompt when the watcher is gone
 //
@@ -780,6 +787,7 @@ function cmdServe(port, args) {
   env[pathKey] = [...bins, env[pathKey] || ''].join(path.delimiter);
   writeAtomic(f(port, 'cmd'), cmd + '\n', 0o600);
   rm(f(port, 'stopping'));
+  reclaim(port);
   service.start(port, { dir, mem, swap, env });
   say(`STARTED unit=${unit(port)} log=${log}`);
   return 0;
@@ -896,6 +904,43 @@ function cmdStop(port, force) {
     ? 'STILL_BOUND (SIGKILL was already sent, so something respawns it; tell the user and leave it)'
     : `STILL_BOUND (pid ${lp} got SIGTERM only, no SIGKILL; it ignores SIGTERM or something respawns it; tell the user)`);
   return 1;
+}
+
+// MemAvailable counts the page cache Linux can drop, which os.freemem() leaves out.
+function availableGb() {
+  const m = /^MemAvailable:\s+(\d+)/m.exec(read('/proc/meminfo') || '');
+  return m ? +m[1] / 1048576 : os.freemem() / 1073741824;
+}
+// next dev keeps 2 to 6 GiB with nobody on it, and logs every request, so a silent log means idle.
+// Vite logs none, so its silence proves nothing. PORT.hookoff changes on each prompt of the session
+// that owns the server.
+const REQUEST = /\b(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) \//;
+function reclaim(except) {
+  const num = (name, fallback) => {
+    const v = process.env[name] || fallback;
+    if (!/^\d+(\.\d+)?$/.test(v)) die(2, `${name} must be a number, got '${v}'`);
+    return +v;
+  };
+  const room = num('DEV_UP_ROOM_GB', '4'), idleMin = num('DEV_UP_IDLE_MIN', '120');
+  if (!idleMin || availableGb() >= room) return;
+  const mtime = (p) => { try { return fs.statSync(p).mtimeMs; } catch { return 0; } };
+  const idle = readdir(CACHE).map((n) => /^(\d+)\.log$/.exec(n)).filter(Boolean).map((m) => m[1])
+    .filter((port) => port !== String(except) && service.status(port) === 'running' && !alive(+(read(f(port, 'watch')) || 0))
+      && REQUEST.test(read(f(port, 'log')) || ''))
+    .map((port) => ({ port, min: Math.floor((Date.now() - Math.max(...['log', 'cmd', 'state', 'hookoff'].map((x) => mtime(f(port, x))))) / 60000) }))
+    .filter(({ min }) => min >= idleMin)
+    .sort((a, b) => b.min - a.min);
+  for (const { port, min } of idle) {
+    if (availableGb() >= room) return;
+    service.stop(port);
+    say(`RECLAIMED port=${port} idle=${min}min dir=${stateGet(port, 'dir') || '?'}`);
+  }
+}
+function cmdReclaim() {
+  mkcache();
+  reclaim('');
+  say(`ROOM available=${availableGb().toFixed(1)}GiB`);
+  return 0;
 }
 
 function cmdGc() {
@@ -1141,6 +1186,7 @@ async function main([cmd = '', ...a]) {
     case 'group': return cmdGroup();
     case 'login': return cmdLogin(a[0], a.slice(1));
     case 'gc': return cmdGc();
+    case 'reclaim': return cmdReclaim();
     case '': case 'help': case '-h': case '--help': usage(); return 0;
     default: say(`dev-up: unknown command '${cmd}'`); usage(); return 2;
   }
