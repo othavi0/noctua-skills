@@ -461,6 +461,29 @@ const s = net.createServer().listen(+port, '127.0.0.1', () => {
   check('port START names the first free port for a new checkout', `${r.out} exit=${r.code}`, `NO_PORT next=${P3}*exit=1`);
   du(['state', P3, 'rm']);
 
+  // reclaim: a server nobody used for 2 h stops when memory is short, and only then.
+  const hoursAgo = (port, h) => {
+    const t = Date.now() / 1000 - h * 3600;
+    for (const x of ['log', 'cmd', 'state', 'hookoff']) try { fs.utimesSync(path.join(cache(), `${port}.${x}`), t, t); } catch {}
+  };
+  const SHORT = { DEV_UP_ROOM_GB: '99999' };
+  serve(P3, '--', node(SRV, P3));
+  du(['wait', P3]);
+  check('reclaim keeps a server in use', out(['reclaim'], { env: SHORT }), 'ROOM available=*GiB');
+  hoursAgo(P3, 3);
+  check('reclaim keeps a server that logs no requests', out(['reclaim'], { env: SHORT }), 'ROOM available=*GiB');
+  appendLog(P3, ' GET / 200 in 5ms');
+  hoursAgo(P3, 3);
+  check('reclaim keeps an idle server while there is room', out(['reclaim'], { env: { DEV_UP_ROOM_GB: '0' } }), 'ROOM available=*GiB');
+  check('DEV_UP_IDLE_MIN=0 never stops a server', out(['reclaim'], { env: { ...SHORT, DEV_UP_IDLE_MIN: '0' } }), 'ROOM available=*GiB');
+  fs.writeFileSync(path.join(cache(), `${P3}.watch`), `${process.pid}\n`);
+  check('reclaim keeps a server with a live watcher', out(['reclaim'], { env: SHORT }), 'ROOM available=*GiB');
+  fs.rmSync(path.join(cache(), `${P3}.watch`));
+  check('reclaim stops an idle server when memory is short', out(['reclaim'], { env: SHORT }).split('\n').join(' '), `RECLAIMED port=${P3} idle=180min dir=* ROOM available=*GiB`);
+  check('the port of a reclaimed server is free', String(await until(() => free(P3), 10000)), 'true');
+  check('reclaim refuses a limit that is no number', `exit=${du(['reclaim'], { env: { DEV_UP_ROOM_GB: 'x' } }).code}`, 'exit=2');
+  du(['state', P3, 'rm']);
+
   // login: a fake app answers a sign-in POST with two cookies, one HttpOnly, when the password,
   // the content type, the Host and the Origin are right, and 401 otherwise.
   fs.writeFileSync(path.join(APP, '.secret'), 'hunter2');
@@ -584,7 +607,7 @@ const s = net.createServer().listen(+port, '127.0.0.1', () => {
 
   check('help prints the whole header', lines(out(['help'])).pop(), '# Exit codes: *');
   const usage = du(['bogus']);
-  const commands = ['owner', 'preflight', 'serve', 'wait', 'logs', 'watch', 'stop', 'state', 'plan', 'up', 'port', 'profile', 'group', 'login', 'gc', 'unwatched'];
+  const commands = ['owner', 'preflight', 'serve', 'wait', 'logs', 'watch', 'stop', 'state', 'plan', 'up', 'port', 'profile', 'group', 'login', 'gc', 'reclaim', 'unwatched'];
   check('an unknown command exits 2 and lists every command',
     `${commands.filter((c) => !new RegExp(`^#   ${c}\\b`, 'm').test(usage.out)).join(' ')} exit=${usage.code}`, ' exit=2');
   fs.writeFileSync(path.join(cache(), `${P}.log`), 'one\ntwo\nthree\n');
