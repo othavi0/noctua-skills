@@ -21,6 +21,7 @@ allowed-tools:
   - Bash(node ${CLAUDE_SKILL_DIR}/scripts/dev-up.cjs plan)
   - Bash(node ${CLAUDE_SKILL_DIR}/scripts/dev-up.cjs profile)
   - Bash(node ${CLAUDE_SKILL_DIR}/scripts/dev-up.cjs group)
+  - Bash(node ${CLAUDE_SKILL_DIR}/scripts/dev-up.cjs reclaim)
   - PowerShell(node ${CLAUDE_SKILL_DIR}/scripts/dev-up.cjs owner *)
   - PowerShell(node ${CLAUDE_SKILL_DIR}/scripts/dev-up.cjs preflight *)
   - PowerShell(node ${CLAUDE_SKILL_DIR}/scripts/dev-up.cjs wait *)
@@ -249,3 +250,8 @@ belongs to `PORT.localhost`.
 
 Server and tab stay up until the user asks for a shutdown. Then follow
 [`references/shutdown.md`](references/shutdown.md).
+
+One exception: with less than 4 GiB of memory available, `up` and `serve` first stop servers that
+logged requests and then went unused for 2 h, and print `RECLAIMED port=P idle=Nmin dir=D` for each. Name them in the
+handback. `up P` from that directory brings one back, with the same port and login. When another
+command fails for lack of memory, `reclaim` does the same on its own.
